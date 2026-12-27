@@ -40,7 +40,7 @@ export function encode(phonemic: string, db: DatabaseSync = getDatabase()): { sc
   return { script, warnings };
 }
 
-type Piece = { text: string; rule?: OrthoRule };
+type Piece = { text: string; start: number; end: number; rule?: OrthoRule };
 export function decode(script: string, db: DatabaseSync = getDatabase()): { candidates: string[]; ambiguous: boolean } {
   const rules = rulesFor('decode', db);
   const paths: Piece[][] = [];
@@ -51,16 +51,29 @@ export function decode(script: string, db: DatabaseSync = getDatabase()): { cand
     }
     const matches = rules.filter(rule => script.startsWith(rule.scriptSeq, index));
     if (matches.length) {
-      for (const rule of matches) visit(index + rule.scriptSeq.length, [...pieces, { text: rule.phonemicSeq, rule }]);
-    } else {
+      for (const rule of matches) {
+        const end = index + rule.scriptSeq.length;
+        visit(end, [...pieces, { text: rule.phonemicSeq, start: index, end, rule }]);
+      }
+    }
+    if (!matches.length || matches.every(rule => rule.contextLeft || rule.contextRight)) {
       const char = String.fromCodePoint(script.codePointAt(index)!);
-      visit(index + char.length, [...pieces, { text: char }]);
+      visit(index + char.length, [...pieces, { text: char, start: index, end: index + char.length }]);
     }
   }
   visit(0, []);
-  const validPaths = paths.filter(pieces => pieces.every((piece, index) =>
-    !piece.rule || inContext(piece.rule, pieces.slice(0, index).map(p => p.text).join(''),
-      pieces.slice(index + 1).map(p => p.text).join(''))));
+  const validPaths = paths.filter(pieces => pieces.every((piece, index) => {
+    const left = pieces.slice(0, index).map(p => p.text).join('');
+    if (piece.rule) {
+      return inContext(piece.rule, left, pieces.slice(index + 1).map(p => p.text).join(''));
+    }
+    return !rules.some(rule => {
+      if (!script.startsWith(rule.scriptSeq, piece.start)) return false;
+      const end = piece.start + rule.scriptSeq.length;
+      const last = pieces.findIndex((part, i) => i >= index && part.end === end);
+      return last !== -1 && inContext(rule, left, pieces.slice(last + 1).map(p => p.text).join(''));
+    });
+  }));
   const candidates = [...new Set(validPaths.map(pieces => pieces.map(p => p.text).join('')))];
   return { candidates, ambiguous: candidates.length > 1 };
 }
