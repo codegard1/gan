@@ -1,0 +1,5 @@
+{
+  "wordOrder": ["subject", "verb", "object"],
+  "affixSlots": ["prefix", "stem", "suffix"],
+  "agreementRules": []
+}
