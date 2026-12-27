@@ -1,5 +1,77 @@
 [
-  { "gloss": "sun", "phonemic": "suna", "pos": "noun", "notes": "Placeholder only" },
-  { "gloss": "moon", "phonemic": "luna", "pos": "noun", "notes": "Placeholder only" },
-  { "gloss": "see", "phonemic": "mira", "pos": "verb", "notes": "Placeholder only" }
+  {
+    "gloss": "I",
+    "phonemic": "a",
+    "pos": "noun"
+  },
+  {
+    "gloss": "dog",
+    "phonemic": "pos",
+    "pos": "noun"
+  },
+  {
+    "gloss": "for",
+    "phonemic": "jou",
+    "pos": "noun"
+  },
+  {
+    "gloss": "friend",
+    "phonemic": "ylyeu",
+    "pos": "noun"
+  },
+  {
+    "gloss": "help",
+    "phonemic": "yard",
+    "pos": "noun"
+  },
+  {
+    "gloss": "man",
+    "phonemic": "tseu",
+    "pos": "noun"
+  },
+  {
+    "gloss": "me",
+    "phonemic": "ã",
+    "pos": "noun"
+  },
+  {
+    "gloss": "moon",
+    "phonemic": "tsoou",
+    "pos": "noun"
+  },
+  {
+    "gloss": "see",
+    "phonemic": "zaa",
+    "pos": "verb"
+  },
+  {
+    "gloss": "sun",
+    "phonemic": "znu",
+    "pos": "noun"
+  },
+  {
+    "gloss": "us",
+    "phonemic": "ma",
+    "pos": "noun"
+  },
+  {
+    "gloss": "want",
+    "phonemic": "mot",
+    "pos": "noun"
+  },
+  {
+    "gloss": "we",
+    "phonemic": "ma",
+    "pos": "noun"
+  },
+  {
+    "gloss": "with",
+    "phonemic": "go",
+    "pos": "preposition"
+  },
+  {
+    "gloss": "you",
+    "phonemic": "ae",
+    "pos": "noun"
+  }
 ]

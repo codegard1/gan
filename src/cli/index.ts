@@ -1,53 +1,55 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { Command } from 'commander';
-import { z } from 'zod';
-import { getDatabase, projectRoot } from '../db/client.js';
-import { CorpusEntrySchema, GrammarSpecSchema, LexiconEntrySchema, OrthoRuleSchema } from '../core/types.js';
-import { addCorpusEntry } from '../core/corpus.js';
+import { getDatabase } from '../db/client.js';
 import { resolveWord } from '../core/lexicon.js';
-import { checkRoundTrip, decode, encode } from '../core/orthography.js';
+import { checkLexiconConsistency, decode, encode } from '../core/orthography.js';
+import { getSeedSyncStatus, persistSeeds, seedDatabase } from '../core/seeds.js';
+import { startWebServer } from '../web/server.js';
 
 const program = new Command().name('conlang');
-const readSeed = (name: string): unknown => JSON.parse(readFileSync(resolve(projectRoot, 'data/seed', name), 'utf8'));
 
 program.command('init').description('Initialize the local database').action(() => {
   getDatabase();
   console.log('Database initialized.');
 });
 
-program.command('seed').description('Load placeholder seed data').action(() => {
-  const lexicon = z.array(LexiconEntrySchema).parse(readSeed('lexicon.seed.json'));
-  const rules = z.array(OrthoRuleSchema).parse(readSeed('ortho_rules.seed.json'));
-  const corpus = z.array(CorpusEntrySchema).parse(readSeed('corpus.seed.json'));
-  GrammarSpecSchema.parse(readSeed('grammar.seed.json'));
-  const db = getDatabase();
-  db.exec('BEGIN');
-  try {
-    for (const entry of lexicon) {
-      db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, notes)
-        SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM lexicon WHERE gloss = ? AND pos = ? AND is_override = 1)`)
-        .run(entry.gloss, entry.phonemic, entry.scriptForm ?? null, entry.pos, entry.notes ?? null, entry.gloss, entry.pos);
+program
+  .command('seed')
+  .description('Load baseline seed data into the local database')
+  .option('-r, --reset', 'Replace all database contents with the seed baseline', false)
+  .action((opts: { reset: boolean }) => {
+    const result = seedDatabase({ reset: opts.reset });
+    console.log(result.mode === 'reset' ? 'Database reset to seed baseline.' : 'Seed data loaded.');
+  });
+
+program
+  .command('status')
+  .description('Compare the local database against data/seed/*.seed.json')
+  .action(() => {
+    console.log(JSON.stringify(getSeedSyncStatus(), null, 2));
+  });
+
+program
+  .command('persist')
+  .description('Persist the current local database baseline back to data/seed/*.seed.json')
+  .action(() => {
+    const result = persistSeeds();
+    console.log(`Persisted baseline to ${result.files.join(', ')}.`);
+  });
+
+program
+  .command('serve')
+  .description('Start the LAN-accessible Conlang Workbench web service')
+  .option('--host <host>', 'Host interface to bind', process.env.HOST ?? '0.0.0.0')
+  .option('--port <port>', 'Port to listen on', process.env.PORT ?? '3000')
+  .option('--token <token>', 'Optional CONLANG_TOKEN required for write operations')
+  .action(async (opts: { host: string; port: string; token?: string }) => {
+    const port = Number(opts.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error(`Invalid port: ${opts.port}`);
     }
-    for (const rule of rules) {
-      db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction)
-        SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
-        (SELECT 1 FROM ortho_rules WHERE phonemic_seq = ? AND script_seq = ? AND context_left IS ? AND context_right IS ? AND priority = ? AND direction = ?)`)
-        .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction,
-          rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction);
-    }
-    for (const entry of corpus) {
-      const exists = db.prepare('SELECT 1 FROM corpus WHERE english = ? AND phonemic IS ?').get(entry.english, entry.phonemic ?? null);
-      if (!exists) addCorpusEntry(entry, db);
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-  console.log('Seed data loaded.');
-});
+    await startWebServer({ host: opts.host, port, token: opts.token });
+  });
 
 program.command('lookup <gloss>').description('Resolve a gloss').action((gloss: string) => {
   const token = resolveWord(gloss);
@@ -60,24 +62,14 @@ ortho.command('encode <text>').action((text: string) => console.log(JSON.stringi
 ortho.command('decode <text>').action((text: string) => console.log(JSON.stringify(decode(text), null, 2)));
 
 program.command('check').description('Check lexicon round trips and collisions').action(() => {
-  const db = getDatabase();
-  const rows = db.prepare('SELECT gloss, phonemic, script_form FROM lexicon ORDER BY id').all() as { gloss: string; phonemic: string; script_form: string | null }[];
-  const forms = new Map<string, Set<string>>();
-  for (const row of rows) {
-    const result = checkRoundTrip(row.phonemic, db);
-    const script = row.script_form ?? result.script;
-    const decoded = row.script_form === null ? result.decoded : decode(script, db).candidates;
-    if (decoded.length !== 1 || decoded[0] !== row.phonemic) {
-      console.log(`Round-trip issue: ${row.gloss}: ${script} -> ${decoded.join(', ') || '(none)'}`);
-    }
-    const phonemes = forms.get(script) ?? new Set<string>();
-    phonemes.add(row.phonemic);
-    forms.set(script, phonemes);
+  const report = checkLexiconConsistency();
+  for (const issue of report.roundTripIssues) {
+    console.log(`Round-trip issue: ${issue.gloss}: ${issue.script} -> ${issue.decoded.join(', ') || '(none)'}`);
   }
-  for (const [script, phonemes] of forms) {
-    if (phonemes.size > 1) console.log(`Collision: ${script} -> ${[...phonemes].join(', ')}`);
+  for (const collision of report.collisions) {
+    console.log(`Collision: ${collision.script} -> ${collision.phonemes.join(', ')}`);
   }
-  console.log(`Checked ${rows.length} entries.`);
+  console.log(`Checked ${report.checkedCount} entries.`);
 });
 
 program.parse();

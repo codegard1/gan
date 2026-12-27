@@ -5,4 +5,6 @@ export * from './core/cypher.js';
 export * from './core/orthography.js';
 export * from './core/grammar.js';
 export * from './core/corpus.js';
+export * from './core/seeds.js';
 export * from './engine/translator.js';
+export * from './web/server.js';

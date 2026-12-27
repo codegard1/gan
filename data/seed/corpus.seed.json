@@ -1,5 +1,17 @@
 [
-  { "english": "sun", "phonemic": "suna", "interlinearGloss": "sun" },
-  { "english": "moon", "phonemic": "luna", "interlinearGloss": "moon" },
-  { "english": "see", "phonemic": "mira", "interlinearGloss": "see" }
+  {
+    "english": "moon",
+    "phonemic": "luna",
+    "interlinearGloss": "moon"
+  },
+  {
+    "english": "see",
+    "phonemic": "mira",
+    "interlinearGloss": "see"
+  },
+  {
+    "english": "sun",
+    "phonemic": "suna",
+    "interlinearGloss": "sun"
+  }
 ]

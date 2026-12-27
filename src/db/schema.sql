@@ -45,3 +45,9 @@ CREATE TABLE IF NOT EXISTS corpus (
   review_reason TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS grammar_spec (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  spec_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

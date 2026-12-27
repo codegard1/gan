@@ -1,8 +1,54 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getDatabase } from '../db/client.js';
-import type { OrthoRule } from './types.js';
+import { OrthoRuleSchema, type OrthoRule } from './types.js';
+import type { z } from 'zod';
 
-type Row = { phonemic_seq: string; script_seq: string; context_left: string | null; context_right: string | null; priority: number; direction: 'encode' | 'decode' | 'both' };
+export type OrthoRuleInput = z.input<typeof OrthoRuleSchema>;
+export type StoredOrthoRule = OrthoRule & { id: number };
+
+export type LexiconConsistencyReport = {
+  checkedCount: number;
+  roundTripIssues: { id: number; gloss: string; phonemic: string; script: string; decoded: string[] }[];
+  collisions: { script: string; phonemes: string[] }[];
+};
+
+type Row = { id?: number; phonemic_seq: string; script_seq: string; context_left: string | null; context_right: string | null; priority: number; direction: 'encode' | 'decode' | 'both' };
+
+export function listOrthoRules(db: DatabaseSync = getDatabase()): StoredOrthoRule[] {
+  const rows = db.prepare('SELECT id, phonemic_seq, script_seq, context_left, context_right, priority, direction FROM ortho_rules ORDER BY priority, id').all() as (Row & { id: number })[];
+  return rows.map(row => ({
+    id: row.id,
+    phonemicSeq: row.phonemic_seq,
+    scriptSeq: row.script_seq,
+    contextLeft: row.context_left,
+    contextRight: row.context_right,
+    priority: row.priority,
+    direction: row.direction
+  }));
+}
+
+export function createOrthoRule(input: OrthoRuleInput, db: DatabaseSync = getDatabase()): number {
+  const rule = OrthoRuleSchema.parse(input);
+  const result = db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction)
+    VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction);
+  return Number(result.lastInsertRowid);
+}
+
+export function updateOrthoRule(id: number, input: OrthoRuleInput, db: DatabaseSync = getDatabase()): boolean {
+  const rule = OrthoRuleSchema.parse(input);
+  const result = db.prepare(`UPDATE ortho_rules
+    SET phonemic_seq = ?, script_seq = ?, context_left = ?, context_right = ?, priority = ?, direction = ?
+    WHERE id = ?`)
+    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, id);
+  return Number(result.changes) > 0;
+}
+
+export function deleteOrthoRule(id: number, db: DatabaseSync = getDatabase()): boolean {
+  const result = db.prepare('DELETE FROM ortho_rules WHERE id = ?').run(id);
+  return Number(result.changes) > 0;
+}
+
 function rulesFor(direction: 'encode' | 'decode', db: DatabaseSync): OrthoRule[] {
   const rows = db.prepare("SELECT * FROM ortho_rules WHERE direction IN (?, 'both') ORDER BY priority, id").all(direction) as Row[];
   return rows.map(row => ({
@@ -82,4 +128,31 @@ export function checkRoundTrip(phonemic: string, db: DatabaseSync = getDatabase(
   const { script } = encode(phonemic, db);
   const { candidates } = decode(script, db);
   return { ok: candidates.length === 1 && candidates[0] === phonemic, script, decoded: candidates };
+}
+
+export function checkLexiconConsistency(db: DatabaseSync = getDatabase()): LexiconConsistencyReport {
+  const rows = db.prepare('SELECT id, gloss, phonemic, script_form FROM lexicon ORDER BY id').all() as {
+    id: number;
+    gloss: string;
+    phonemic: string;
+    script_form: string | null;
+  }[];
+  const roundTripIssues: LexiconConsistencyReport['roundTripIssues'] = [];
+  const forms = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const result = checkRoundTrip(row.phonemic, db);
+    const script = row.script_form ?? result.script;
+    const decoded = row.script_form === null ? result.decoded : decode(script, db).candidates;
+    if (decoded.length !== 1 || decoded[0] !== row.phonemic) {
+      roundTripIssues.push({ id: row.id, gloss: row.gloss, phonemic: row.phonemic, script, decoded });
+    }
+    const phonemes = forms.get(script) ?? new Set<string>();
+    phonemes.add(row.phonemic);
+    forms.set(script, phonemes);
+  }
+  const collisions: LexiconConsistencyReport['collisions'] = [];
+  for (const [script, phonemes] of forms) {
+    if (phonemes.size > 1) collisions.push({ script, phonemes: [...phonemes] });
+  }
+  return { checkedCount: rows.length, roundTripIssues, collisions };
 }

@@ -9,6 +9,9 @@ export const defaultDatabasePath = resolve(projectRoot, 'data/conlang.db');
 export function openDatabase(path = defaultDatabasePath): DatabaseSync {
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true });
   const db = new DatabaseSync(path);
+  if (path !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  }
   db.exec(readFileSync(resolve(projectRoot, 'src/db/schema.sql'), 'utf8'));
   return db;
 }
