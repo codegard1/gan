@@ -1,0 +1,2 @@
+# gan
+Conlang documentation system
