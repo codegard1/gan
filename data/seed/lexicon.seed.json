@@ -6,11 +6,8 @@
   },
   {
     "gloss": "abandoned",
-    "phonemic": "eqeupouap",
-    "pos": "adjective",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ba eqeupou",
+    "pos": "adjective"
   },
   {
     "gloss": "ability",
@@ -606,11 +603,8 @@
   },
   {
     "gloss": "ago",
-    "phonemic": "eso",
-    "pos": "noun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ba so",
+    "pos": "noun"
   },
   {
     "gloss": "agree",
@@ -886,11 +880,8 @@
   },
   {
     "gloss": "america",
-    "phonemic": "etsaly'ke",
-    "pos": "noun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "etsely'ke",
+    "pos": "noun"
   },
   {
     "gloss": "american",
@@ -7752,11 +7743,8 @@
   },
   {
     "gloss": "eyes",
-    "phonemic": "ahaz",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ahã",
+    "pos": "verb"
   },
   {
     "gloss": "fa",
@@ -9226,27 +9214,18 @@
   },
   {
     "gloss": "give",
-    "phonemic": "sy'ava",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ef",
+    "pos": "verb"
   },
   {
     "gloss": "given",
-    "phonemic": "sy'avau",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "bawef",
+    "pos": "verb"
   },
   {
     "gloss": "gives",
-    "phonemic": "sy'avaz",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ef",
+    "pos": "verb"
   },
   {
     "gloss": "giving",
@@ -9738,11 +9717,8 @@
   },
   {
     "gloss": "have",
-    "phonemic": "yeava",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ev",
+    "pos": "verb"
   },
   {
     "gloss": "haven",
@@ -11511,27 +11487,18 @@
   },
   {
     "gloss": "kill",
-    "phonemic": "ky'rr",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ky'r",
+    "pos": "verb"
   },
   {
     "gloss": "killed",
-    "phonemic": "ky'rrap",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ba ky'r",
+    "pos": "verb"
   },
   {
     "gloss": "killing",
-    "phonemic": "ky'rrya",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ky'rsa",
+    "pos": "verb"
   },
   {
     "gloss": "kind",
@@ -11575,27 +11542,18 @@
   },
   {
     "gloss": "know",
-    "phonemic": "kuots",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "cuom",
+    "pos": "verb"
   },
   {
     "gloss": "knowledge",
-    "phonemic": "kuotsrapsa",
-    "pos": "noun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "cuomrasa",
+    "pos": "noun"
   },
   {
     "gloss": "known",
-    "phonemic": "kuotsu",
-    "pos": "adjective",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ba cuom",
+    "pos": "adjective"
   },
   {
     "gloss": "kong",
@@ -12472,10 +12430,7 @@
   {
     "gloss": "love",
     "phonemic": "roava",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "pos": "verb"
   },
   {
     "gloss": "low",
@@ -14230,11 +14185,8 @@
   },
   {
     "gloss": "nothing",
-    "phonemic": "uotyya",
-    "pos": "pronoun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "sau",
+    "pos": "pronoun"
   },
   {
     "gloss": "notice",
@@ -14902,11 +14854,8 @@
   },
   {
     "gloss": "other",
-    "phonemic": "otyal",
-    "pos": "determiner",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "olta",
+    "pos": "determiner"
   },
   {
     "gloss": "others",
@@ -19952,11 +19901,8 @@
   },
   {
     "gloss": "something",
-    "phonemic": "zotsatyya",
-    "pos": "pronoun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "sau",
+    "pos": "pronoun"
   },
   {
     "gloss": "sometimes",
@@ -21581,11 +21527,8 @@
   },
   {
     "gloss": "that",
-    "phonemic": "tyet",
-    "pos": "determiner",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "aa",
+    "pos": "determiner"
   },
   {
     "gloss": "the",
@@ -21674,11 +21617,8 @@
   },
   {
     "gloss": "these",
-    "phonemic": "tyaza",
-    "pos": "determiner",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "daa",
+    "pos": "determiner"
   },
   {
     "gloss": "they",
@@ -21690,35 +21630,23 @@
   },
   {
     "gloss": "thing",
-    "phonemic": "tyya",
-    "pos": "noun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "goaz",
+    "pos": "noun"
   },
   {
     "gloss": "things",
-    "phonemic": "tyy'usz",
-    "pos": "noun",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "aa goaz",
+    "pos": "noun"
   },
   {
     "gloss": "think",
-    "phonemic": "tyy'uk",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "tuuc",
+    "pos": "verb"
   },
   {
     "gloss": "thinking",
-    "phonemic": "tyy'ukya",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "tuucsa",
+    "pos": "verb"
   },
   {
     "gloss": "third",
@@ -21730,11 +21658,8 @@
   },
   {
     "gloss": "this",
-    "phonemic": "tyy'z",
-    "pos": "determiner",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "da",
+    "pos": "determiner"
   },
   {
     "gloss": "thomas",
@@ -21754,11 +21679,8 @@
   },
   {
     "gloss": "those",
-    "phonemic": "tyoza",
-    "pos": "determiner",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "aa",
+    "pos": "determiner"
   },
   {
     "gloss": "though",
@@ -23180,11 +23102,8 @@
   },
   {
     "gloss": "wanted",
-    "phonemic": "tseutap",
-    "pos": "verb",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "ba mot",
+    "pos": "verb"
   },
   {
     "gloss": "wants",
@@ -23990,11 +23909,8 @@
   },
   {
     "gloss": "yes",
-    "phonemic": "haz",
-    "pos": "interjection",
-    "isOverride": false,
-    "source": "cypher",
-    "notes": "backfilled"
+    "phonemic": "caad",
+    "pos": "interjection"
   },
   {
     "gloss": "yet",
