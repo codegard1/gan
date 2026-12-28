@@ -1,0 +1,20 @@
+[
+  {
+    "phonemicSeq": "a",
+    "scriptSeq": "α",
+    "priority": 100,
+    "direction": "both"
+  },
+  {
+    "phonemicSeq": "i",
+    "scriptSeq": "ι",
+    "priority": 100,
+    "direction": "both"
+  },
+  {
+    "phonemicSeq": "u",
+    "scriptSeq": "υ",
+    "priority": 100,
+    "direction": "both"
+  }
+]
