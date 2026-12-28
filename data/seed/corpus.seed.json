@@ -1,17 +1,27 @@
 [
   {
+    "english": "Do you want the red ball?",
+    "phonemic": "mot ae eb se kerr rab?",
+    "interlinearGloss": "want you [INT] the ball red"
+  },
+  {
+    "english": "I want the red ball",
+    "phonemic": "mot a se kerr rab",
+    "interlinearGloss": "want I the ball red"
+  },
+  {
     "english": "moon",
-    "phonemic": "luna",
+    "phonemic": "tsoou",
     "interlinearGloss": "moon"
   },
   {
     "english": "see",
-    "phonemic": "mira",
+    "phonemic": "zaa",
     "interlinearGloss": "see"
   },
   {
     "english": "sun",
-    "phonemic": "suna",
+    "phonemic": "znu",
     "interlinearGloss": "sun"
   }
 ]

@@ -25,7 +25,8 @@ export const OrthoRuleSchema = z.object({
   contextLeft: z.string().nullable().optional(),
   contextRight: z.string().nullable().optional(),
   priority: z.number().int().default(100),
-  direction: z.enum(['encode', 'decode', 'both']).default('both')
+  direction: z.enum(['encode', 'decode', 'both']).default('both'),
+  glyphUrl: z.string().max(120_000).nullable().optional()
 }).superRefine((val, ctx) => {
   if (val.contextLeft) {
     try {
@@ -39,6 +40,13 @@ export const OrthoRuleSchema = z.object({
       new RegExp(`^(?:${val.contextRight})`, 'u');
     } catch (error) {
       ctx.addIssue({ code: 'custom', path: ['contextRight'], message: `Invalid contextRight regex: ${(error as Error).message}` });
+    }
+  }
+  if (val.glyphUrl) {
+    const u = val.glyphUrl.trim();
+    const ok = u.startsWith('/') || u.startsWith('https://') || u.startsWith('http://') || /^data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);base64,/i.test(u);
+    if (!ok) {
+      ctx.addIssue({ code: 'custom', path: ['glyphUrl'], message: 'glyphUrl must be a relative path (/glyphs/...), http(s) URL, or base64 data:image URI' });
     }
   }
 });
@@ -69,13 +77,40 @@ export const CypherRuleSchema = z.object({
 export type CypherRule = z.output<typeof CypherRuleSchema>;
 export type CypherRuleInput = z.input<typeof CypherRuleSchema>;
 
+export const GrammarModifiersSchema = z.object({
+  adverbPosition: z.enum(['after_verb', 'before_verb', 'clause_final']).default('after_verb'),
+  adjectivePosition: z.enum(['after_noun', 'before_noun']).default('after_noun')
+});
+
+export const GrammarArticlesSchema = z.object({
+  definite: z.string().nullable().default('se'),
+  indefinite: z.string().nullable().default(null),
+  position: z.enum(['before_noun', 'after_noun']).default('before_noun')
+});
+
+export const GrammarMoodCopulasSchema = z.object({
+  position: z.enum(['after_subject', 'clause_initial', 'clause_final']).default('after_subject'),
+  declarative: z.string().nullable().default(null),
+  interrogative: z.string().nullable().default('eb'),
+  subjunctive: z.string().nullable().default('at')
+});
+
+export const GrammarDegreeSchema = z.object({
+  comparativePrefix: z.string().default('tso-'),
+  superlativePrefix: z.string().default('tsola-')
+});
+
 export const GrammarSpecSchema = z.object({
   wordOrder: z.array(z.string()),
   affixSlots: z.array(z.string()),
   agreementRules: z.array(z.object({
     feature: z.string(),
     targets: z.array(z.string())
-  }))
+  })),
+  modifiers: GrammarModifiersSchema.optional(),
+  articles: GrammarArticlesSchema.optional(),
+  moodCopulas: GrammarMoodCopulasSchema.optional(),
+  degree: GrammarDegreeSchema.optional()
 });
 export type GrammarSpec = z.infer<typeof GrammarSpecSchema>;
 

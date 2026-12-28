@@ -18,19 +18,36 @@ npm run conlang -- check
 npm run serve
 ```
 
-## Web Service & LAN Access
+## Web Service & LAN Access (Next.js + Fluent UI 2)
 
-Run `npm run serve` (or `npm run conlang -- serve`) to start the central SQLite
-web workbench. By default it binds to `0.0.0.0:3000` and prints both
-`http://localhost:3000` and detected LAN URLs (`http://<lan-ip>:3000`).
+Run `npm run build && npm run serve` (or `npm run dev` for development) to
+start the Next.js + React + Fluent UI 2 workbench. By default it binds to
+`0.0.0.0:3000` so devices on the same LAN can access it.
 
-- `HOST`: interface to bind (default `0.0.0.0`)
-- `PORT`: port to listen on (default `3000`)
-- `CONLANG_TOKEN`: optional shared secret for write protection. When unset, the
-  workbench allows open read/write access on the LAN. When set, reads and
-  stateless playground previews remain open, while mutations and seed
-  persist/reset operations require `Authorization: Bearer <token>` or
-  `X-Conlang-Token: <token>`.
+- **Local SQLite mode** (default): full read/write editing of all 5 domains
+  (`lexicon`, `ortho_rules`, `cypher_rules`, `grammar`, `corpus`) with live
+  `SQLite ↔ data/seed/*.seed.json` persistence, Monaco JSON Studio with live
+  Schema + Zod + Regex diagnostics, sortable/filterable tables, and image-glyph
+  orthography rendering.
+- **Lexicon backfill**: `npm run backfill` (or `npm run conlang -- backfill --count 3000`)
+  populates common English words with proper POS tags and `notes: "backfilled"`
+  so the Live Translator can report exact `% Manual / % Grammar / % Pattern / % Cypher`
+  provenance metrics.
+- **Production Netlify + Read-Only MongoDB mode**:
+  - `netlify.toml` configures deployment with `@netlify/plugin-nextjs`.
+  - Set `MONGODB_URI`, `MONGODB_DB`, and `DATA_BACKEND=mongodb` in production to
+    serve the public web app in read-only mode from MongoDB.
+  - Set `NETLIFY_SITE_URL` / `NEXT_PUBLIC_NETLIFY_IDENTITY_ENABLED=true` to
+    enable Netlify Identity sign-in and JWT verification.
+  - Synchronize your local SQLite database into MongoDB with:
+    ```sh
+    MONGODB_URI="mongodb+srv://..." npm run sync:mongo
+    # preview diff only:
+    MONGODB_URI="mongodb+srv://..." npm run sync:mongo -- --dry-run
+    ```
+- `CONLANG_TOKEN`: optional shared secret for write protection in local SQLite
+  mode. When set, reads and stateless playground previews remain open, while
+  mutations require `Authorization: Bearer <token>` or `X-Conlang-Token: <token>`.
 
 ## Persistence Loop (`Seeds ↔ SQLite`)
 

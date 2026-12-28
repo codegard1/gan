@@ -12,10 +12,16 @@ export type LexiconConsistencyReport = {
   collisions: { script: string; phonemes: string[] }[];
 };
 
-type Row = { id?: number; phonemic_seq: string; script_seq: string; context_left: string | null; context_right: string | null; priority: number; direction: 'encode' | 'decode' | 'both' };
+type Row = { id?: number; phonemic_seq: string; script_seq: string; context_left: string | null; context_right: string | null; priority: number; direction: 'encode' | 'decode' | 'both'; glyph_url: string | null };
+
+export type GlyphSegment = {
+  text: string;
+  glyphUrl: string | null;
+  phonemicSeq: string | null;
+};
 
 export function listOrthoRules(db: DatabaseSync = getDatabase()): StoredOrthoRule[] {
-  const rows = db.prepare('SELECT id, phonemic_seq, script_seq, context_left, context_right, priority, direction FROM ortho_rules ORDER BY priority, id').all() as (Row & { id: number })[];
+  const rows = db.prepare('SELECT id, phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url FROM ortho_rules ORDER BY priority, id').all() as (Row & { id: number })[];
   return rows.map(row => ({
     id: row.id,
     phonemicSeq: row.phonemic_seq,
@@ -23,24 +29,25 @@ export function listOrthoRules(db: DatabaseSync = getDatabase()): StoredOrthoRul
     contextLeft: row.context_left,
     contextRight: row.context_right,
     priority: row.priority,
-    direction: row.direction
+    direction: row.direction,
+    glyphUrl: row.glyph_url ?? null
   }));
 }
 
 export function createOrthoRule(input: OrthoRuleInput, db: DatabaseSync = getDatabase()): number {
   const rule = OrthoRuleSchema.parse(input);
-  const result = db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction)
-    VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction);
+  const result = db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, rule.glyphUrl ?? null);
   return Number(result.lastInsertRowid);
 }
 
 export function updateOrthoRule(id: number, input: OrthoRuleInput, db: DatabaseSync = getDatabase()): boolean {
   const rule = OrthoRuleSchema.parse(input);
   const result = db.prepare(`UPDATE ortho_rules
-    SET phonemic_seq = ?, script_seq = ?, context_left = ?, context_right = ?, priority = ?, direction = ?
+    SET phonemic_seq = ?, script_seq = ?, context_left = ?, context_right = ?, priority = ?, direction = ?, glyph_url = ?
     WHERE id = ?`)
-    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, id);
+    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, rule.glyphUrl ?? null, id);
   return Number(result.changes) > 0;
 }
 
@@ -50,28 +57,25 @@ export function deleteOrthoRule(id: number, db: DatabaseSync = getDatabase()): b
 }
 
 function rulesFor(direction: 'encode' | 'decode', db: DatabaseSync): OrthoRule[] {
-  const rows = db.prepare("SELECT * FROM ortho_rules WHERE direction IN (?, 'both') ORDER BY priority, id").all(direction) as Row[];
+  const rows = db.prepare("SELECT phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url FROM ortho_rules WHERE direction IN (?, 'both') ORDER BY priority, id").all(direction) as Row[];
   return rows.map(row => ({
     phonemicSeq: row.phonemic_seq, scriptSeq: row.script_seq,
     contextLeft: row.context_left, contextRight: row.context_right,
-    priority: row.priority, direction: row.direction
+    priority: row.priority, direction: row.direction,
+    glyphUrl: row.glyph_url ?? null
   })).filter(rule => rule.phonemicSeq.length > 0 && rule.scriptSeq.length > 0);
 }
 
-function inContext(rule: OrthoRule, left: string, right: string): boolean {
-  return (!rule.contextLeft || new RegExp(`(?:${rule.contextLeft})$`, 'u').test(left)) &&
-    (!rule.contextRight || new RegExp(`^(?:${rule.contextRight})`, 'u').test(right));
-}
-
-export function encode(phonemic: string, db: DatabaseSync = getDatabase()): { script: string; warnings: string[] } {
-  const rules = rulesFor('encode', db);
+export function encodeFast(phonemic: string, rules: OrthoRule[]): string {
+  const encodeRules = rules.filter(r => (r.direction === 'encode' || r.direction === 'both') && r.phonemicSeq.length > 0 && r.scriptSeq.length > 0);
+  if (encodeRules.length === 0) return phonemic;
   let script = '';
   for (let i = 0; i < phonemic.length;) {
-    const matches = rules.filter(rule => phonemic.startsWith(rule.phonemicSeq, i) &&
+    const matches = encodeRules.filter(rule => phonemic.startsWith(rule.phonemicSeq, i) &&
       inContext(rule, phonemic.slice(0, i), phonemic.slice(i + rule.phonemicSeq.length)));
-    matches.sort((a, b) => a.priority - b.priority || b.phonemicSeq.length - a.phonemicSeq.length);
-    const rule = matches[0];
-    if (rule) {
+    if (matches.length > 0) {
+      matches.sort((a, b) => a.priority - b.priority || b.phonemicSeq.length - a.phonemicSeq.length);
+      const rule = matches[0];
       script += rule.scriptSeq;
       i += rule.phonemicSeq.length;
     } else {
@@ -80,9 +84,98 @@ export function encode(phonemic: string, db: DatabaseSync = getDatabase()): { sc
       i += char.length;
     }
   }
+  return script;
+}
+
+export function segmentScriptGlyphs(script: string, rules: OrthoRule[]): GlyphSegment[] {
+  const glyphRules = rules
+    .filter(r => r.scriptSeq.length > 0 && Boolean(r.glyphUrl))
+    .sort((a, b) => b.scriptSeq.length - a.scriptSeq.length || a.priority - b.priority);
+  if (glyphRules.length === 0 || script.length === 0) {
+    return script ? [{ text: script, glyphUrl: null, phonemicSeq: null }] : [];
+  }
+  const segments: GlyphSegment[] = [];
+  let plain = '';
+  for (let i = 0; i < script.length;) {
+    const matched = glyphRules.find(r => script.startsWith(r.scriptSeq, i));
+    if (matched) {
+      if (plain) {
+        segments.push({ text: plain, glyphUrl: null, phonemicSeq: null });
+        plain = '';
+      }
+      segments.push({ text: matched.scriptSeq, glyphUrl: matched.glyphUrl ?? null, phonemicSeq: matched.phonemicSeq });
+      i += matched.scriptSeq.length;
+    } else {
+      const char = String.fromCodePoint(script.codePointAt(i)!);
+      plain += char;
+      i += char.length;
+    }
+  }
+  if (plain) segments.push({ text: plain, glyphUrl: null, phonemicSeq: null });
+  return segments;
+}
+
+function inContext(rule: OrthoRule, left: string, right: string): boolean {
+  return (!rule.contextLeft || new RegExp(`(?:${rule.contextLeft})$`, 'u').test(left)) &&
+    (!rule.contextRight || new RegExp(`^(?:${rule.contextRight})`, 'u').test(right));
+}
+
+export type OrthoEncodeSpan = {
+  phonemicStart: number;
+  phonemicEnd: number;
+  phonemicText: string;
+  scriptStart: number;
+  scriptEnd: number;
+  scriptText: string;
+  rule: OrthoRule | null;
+};
+
+export function traceEncode(phonemic: string, db: DatabaseSync = getDatabase()): { script: string; warnings: string[]; spans: OrthoEncodeSpan[] } {
+  const rules = rulesFor('encode', db);
+  let script = '';
+  const spans: OrthoEncodeSpan[] = [];
+  for (let i = 0; i < phonemic.length;) {
+    const matches = rules.filter(rule => phonemic.startsWith(rule.phonemicSeq, i) &&
+      inContext(rule, phonemic.slice(0, i), phonemic.slice(i + rule.phonemicSeq.length)));
+    matches.sort((a, b) => a.priority - b.priority || b.phonemicSeq.length - a.phonemicSeq.length);
+    const rule = matches[0];
+    if (rule) {
+      const scriptStart = script.length;
+      script += rule.scriptSeq;
+      spans.push({
+        phonemicStart: i,
+        phonemicEnd: i + rule.phonemicSeq.length,
+        phonemicText: rule.phonemicSeq,
+        scriptStart,
+        scriptEnd: script.length,
+        scriptText: rule.scriptSeq,
+        rule
+      });
+      i += rule.phonemicSeq.length;
+    } else {
+      const char = String.fromCodePoint(phonemic.codePointAt(i)!);
+      const scriptStart = script.length;
+      script += char;
+      spans.push({
+        phonemicStart: i,
+        phonemicEnd: i + char.length,
+        phonemicText: char,
+        scriptStart,
+        scriptEnd: script.length,
+        scriptText: char,
+        rule: null
+      });
+      i += char.length;
+    }
+  }
   const decoded = decode(script, db);
   const warnings = decoded.ambiguous ? ['Ambiguous script: multiple phonemic candidates.'] : [];
   if (!decoded.candidates.includes(phonemic)) warnings.push('The encoded form does not decode to the original phonemic text.');
+  return { script, warnings, spans };
+}
+
+export function encode(phonemic: string, db: DatabaseSync = getDatabase()): { script: string; warnings: string[] } {
+  const { script, warnings } = traceEncode(phonemic, db);
   return { script, warnings };
 }
 

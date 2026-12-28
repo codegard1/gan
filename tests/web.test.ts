@@ -159,6 +159,20 @@ describe('web workbench server', () => {
     const check = await (await fetch(`${base}/api/check`)).json();
     expect(check.checkedCount).toBe(2);
 
+    const live = await fetch(`${base}/api/translate/live`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Do you want the red ball?', mood: 'auto' })
+    });
+    expect(live.status).toBe(200);
+    const liveBody = await live.json();
+    expect(liveBody.mood).toBe('interrogative');
+    expect(liveBody.layer1).toBeTruthy();
+    expect(liveBody.layer2).toBeTruthy();
+    expect(liveBody.layer3).toBeTruthy();
+    expect(liveBody.layer4).toBeTruthy();
+    expect(liveBody.layer5).toBeTruthy();
+
     // Persistence loop: dirty -> persist -> clean -> scratch delete -> reset -> restored
     expect((await (await fetch(`${base}/api/seeds/status`)).json()).inSync).toBe(false);
     const persisted = await fetch(`${base}/api/seeds/persist`, { method: 'POST' });
@@ -181,7 +195,7 @@ describe('web workbench server', () => {
     const base = await listen(server);
 
     const metaUnauth = await (await fetch(`${base}/api/meta`)).json();
-    expect(metaUnauth).toEqual({ name: 'Conlang Workbench', authRequired: true, authenticated: false });
+    expect(metaUnauth).toMatchObject({ name: 'Conlang Workbench', authRequired: true, authenticated: false });
 
     // Reads & stateless previews stay open
     expect((await fetch(`${base}/api/lexicon`)).status).toBe(200);

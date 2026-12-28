@@ -3,18 +3,21 @@
     "phonemicSeq": "a",
     "scriptSeq": "α",
     "priority": 100,
-    "direction": "both"
+    "direction": "both",
+    "glyphUrl": "/glyphs/a.svg"
   },
   {
     "phonemicSeq": "i",
     "scriptSeq": "ι",
     "priority": 100,
-    "direction": "both"
+    "direction": "both",
+    "glyphUrl": "/glyphs/i.svg"
   },
   {
     "phonemicSeq": "u",
     "scriptSeq": "υ",
     "priority": 100,
-    "direction": "both"
+    "direction": "both",
+    "glyphUrl": "/glyphs/u.svg"
   }
 ]

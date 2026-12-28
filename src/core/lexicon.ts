@@ -53,7 +53,17 @@ export function resolveWord(gloss: string, pos?: string, db: DatabaseSync = getD
   };
 }
 
-export function listLexiconEntries(filter: { search?: string; pos?: string } = {}, db: DatabaseSync = getDatabase()): StoredLexiconEntry[] {
+export type LexiconFilter = {
+  search?: string;
+  pos?: string;
+  status?: 'all' | 'manual' | 'backfilled';
+  sortBy?: 'gloss' | 'phonemic' | 'pos' | 'source' | 'notes' | 'id';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+};
+
+export function listLexiconEntries(filter: LexiconFilter = {}, db: DatabaseSync = getDatabase()): StoredLexiconEntry[] {
   const clauses: string[] = [];
   const params: (string | number)[] = [];
   if (filter.search) {
@@ -65,10 +75,53 @@ export function listLexiconEntries(filter: { search?: string; pos?: string } = {
     clauses.push('pos = ?');
     params.push(filter.pos);
   }
+  if (filter.status === 'manual') {
+    clauses.push('is_override = 1');
+  } else if (filter.status === 'backfilled') {
+    clauses.push("(is_override = 0 OR notes = 'backfilled')");
+  }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const sortColMap: Record<string, string> = {
+    id: 'id',
+    gloss: 'LOWER(gloss)',
+    phonemic: 'LOWER(phonemic)',
+    pos: 'LOWER(pos)',
+    source: 'LOWER(source)',
+    notes: "LOWER(COALESCE(notes, ''))"
+  };
+  const orderExpr = sortColMap[filter.sortBy ?? 'gloss'] ?? 'LOWER(gloss)';
+  const dir = filter.sortDir === 'desc' ? 'DESC' : 'ASC';
+  let limitSql = '';
+  if (filter.page !== undefined && filter.pageSize !== undefined) {
+    const pageSize = Math.max(1, Math.min(500, Math.floor(filter.pageSize)));
+    const page = Math.max(1, Math.floor(filter.page));
+    limitSql = ` LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+  }
   const rows = db.prepare(`SELECT id, gloss, phonemic, script_form, pos, is_override, source, notes, updated_at
-    FROM lexicon ${where} ORDER BY gloss ASC, pos ASC, id ASC`).all(...params) as StoredLexiconRow[];
+    FROM lexicon ${where} ORDER BY ${orderExpr} ${dir}, id ASC${limitSql}`).all(...params) as StoredLexiconRow[];
   return rows.map(mapStoredRow);
+}
+
+export function countLexiconEntries(filter: Pick<LexiconFilter, 'search' | 'pos' | 'status'> = {}, db: DatabaseSync = getDatabase()): number {
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (filter.search) {
+    const like = `%${filter.search}%`;
+    clauses.push('(gloss LIKE ? OR phonemic LIKE ? OR COALESCE(notes, \'\') LIKE ?)');
+    params.push(like, like, like);
+  }
+  if (filter.pos) {
+    clauses.push('pos = ?');
+    params.push(filter.pos);
+  }
+  if (filter.status === 'manual') {
+    clauses.push('is_override = 1');
+  } else if (filter.status === 'backfilled') {
+    clauses.push("(is_override = 0 OR notes = 'backfilled')");
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const row = db.prepare(`SELECT COUNT(*) AS count FROM lexicon ${where}`).get(...params) as { count: number };
+  return Number(row.count);
 }
 
 export function createLexiconEntry(input: LexiconEntry, db: DatabaseSync = getDatabase()): number {

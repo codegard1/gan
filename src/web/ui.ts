@@ -23,6 +23,18 @@ export function renderWorkbenchHtml(): string {
     --danger-bg: #fee2e2;
     --radius: 8px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* Constituent role palette */
+    --role-verb-bg: #dbeafe; --role-verb-fg: #1e40af; --role-verb-bd: #93c5fd;
+    --role-adv-bg: #ccfbf1;  --role-adv-fg: #115e59;  --role-adv-bd: #5eead4;
+    --role-pron-bg: #d1fae5; --role-pron-fg: #065f46; --role-pron-bd: #6ee7b7;
+    --role-cop-bg: #ffe4e6;  --role-cop-fg: #9f1239;  --role-cop-bd: #fda4af;
+    --role-art-bg: #fef3c7;  --role-art-fg: #92400e;  --role-art-bd: #fcd34d;
+    --role-noun-bg: #ede9fe; --role-noun-fg: #5b21b6; --role-noun-bd: #c4b5fd;
+    --role-adj-bg: #ffedd5;  --role-adj-fg: #9a3412;  --role-adj-bd: #fdba74;
+    --role-prep-bg: #e0f2fe; --role-prep-fg: #075985; --role-prep-bd: #7dd3fc;
+    --role-aux-bg: #f1f5f9;  --role-aux-fg: #475569;  --role-aux-bd: #cbd5e1;
+    --role-deg-bg: #fae8ff;  --role-deg-fg: #86198f;  --role-deg-bd: #f0abfc;
   }
   * { box-sizing: border-box; }
   body {
@@ -122,7 +134,7 @@ export function renderWorkbenchHtml(): string {
     font-weight: 600;
   }
   main {
-    max-width: 1200px;
+    max-width: 1240px;
     margin: 0 auto;
     padding: 20px;
   }
@@ -149,6 +161,11 @@ export function renderWorkbenchHtml(): string {
     grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
     gap: 16px;
   }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+  }
   .form-row {
     display: flex;
     flex-wrap: wrap;
@@ -163,7 +180,7 @@ export function renderWorkbenchHtml(): string {
     min-width: 120px;
     flex: 1;
   }
-  .field.narrow { flex: 0 0 100px; min-width: 80px; }
+  .field.narrow { flex: 0 0 110px; min-width: 90px; }
   .field.check { flex: 0 0 auto; flex-direction: row; align-items: center; gap: 6px; padding-bottom: 6px; }
   label {
     font-size: 0.78rem;
@@ -245,6 +262,251 @@ export function renderWorkbenchHtml(): string {
   .muted { color: var(--muted); font-size: 0.84rem; }
   .actions-cell { white-space: nowrap; display: flex; gap: 4px; }
   .sync-chip { font-size: 0.74rem; padding: 2px 7px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); }
+
+  /* Live regex-debugger translation styles */
+  .live-input {
+    font-size: 1.08rem;
+    padding: 10px 12px;
+    border: 2px solid var(--border);
+    transition: border-color 0.15s;
+  }
+  .live-input:focus { outline: none; border-color: var(--accent); }
+  .preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+    align-items: center;
+  }
+  .preset-btn {
+    font-size: 0.78rem;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .preset-btn:hover { border-color: var(--accent); color: var(--accent); background: #eff6ff; }
+
+  .headline-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+    margin-top: 4px;
+  }
+  .headline-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+  }
+  .headline-box .label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .headline-box .val {
+    font-size: 1.25rem;
+    font-weight: 700;
+    word-break: break-word;
+  }
+  .headline-box .val.mono { font-family: var(--mono); font-weight: 600; font-size: 1.12rem; }
+  .headline-box .val.gloss { font-size: 0.98rem; font-weight: 500; color: #334155; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 12px 0 6px;
+  }
+  .layer-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 12px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+  .layer-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+  }
+  .layer-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.86rem;
+    font-weight: 700;
+  }
+  .layer-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--text);
+    color: #fff;
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+  .layer-body { padding: 12px; }
+
+  .token-stream {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .tok {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    border: 1.5px solid var(--border);
+    cursor: default;
+    transition: transform 0.1s, box-shadow 0.12s, opacity 0.12s;
+    min-width: 52px;
+  }
+  .tok .tok-word { font-weight: 700; font-size: 0.96rem; line-height: 1.25; }
+  .tok .tok-meta { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.82; }
+  .tok .tok-sub { font-size: 0.7rem; opacity: 0.85; font-family: var(--mono); }
+  .tok.dimmed { opacity: 0.35; }
+  .tok.highlighted { transform: translateY(-2px); box-shadow: 0 0 0 2.5px #111827, 0 4px 10px rgba(0,0,0,0.12); z-index: 2; }
+
+  .role-verb      { background: var(--role-verb-bg); color: var(--role-verb-fg); border-color: var(--role-verb-bd); }
+  .role-adverb    { background: var(--role-adv-bg);  color: var(--role-adv-fg);  border-color: var(--role-adv-bd); }
+  .role-pronoun   { background: var(--role-pron-bg); color: var(--role-pron-fg); border-color: var(--role-pron-bd); }
+  .role-copula    { background: var(--role-cop-bg);  color: var(--role-cop-fg);  border-color: var(--role-cop-bd); }
+  .role-article   { background: var(--role-art-bg);  color: var(--role-art-fg);  border-color: var(--role-art-bd); }
+  .role-noun      { background: var(--role-noun-bg); color: var(--role-noun-fg); border-color: var(--role-noun-bd); }
+  .role-adjective { background: var(--role-adj-bg);  color: var(--role-adj-fg);  border-color: var(--role-adj-bd); }
+  .role-preposition { background: var(--role-prep-bg); color: var(--role-prep-fg); border-color: var(--role-prep-bd); }
+  .role-auxiliary { background: var(--role-aux-bg);  color: var(--role-aux-fg);  border-color: var(--role-aux-bd); border-style: dashed; }
+  .role-degree    { background: var(--role-deg-bg);  color: var(--role-deg-fg);  border-color: var(--role-deg-bd); }
+  .role-other     { background: var(--surface-2);    color: var(--text);         border-color: var(--border); }
+
+  .rule-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #3730a3;
+    border: 1px solid #c7d2fe;
+  }
+  .rewrite-pill {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    background: #fdf4ff;
+    border: 1px solid #e9d5ff;
+    font-size: 0.82rem;
+    margin: 0 8px 6px 0;
+  }
+  .rewrite-pill code { font-family: var(--mono); font-weight: 700; }
+
+  .word-trace-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 10px;
+  }
+  .word-trace-card {
+    border: 1.5px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 11px;
+    background: #fcfcfd;
+    transition: box-shadow 0.12s, opacity 0.12s;
+  }
+  .word-trace-card.dimmed { opacity: 0.35; }
+  .word-trace-card.highlighted { box-shadow: 0 0 0 2.5px #111827; }
+  .word-trace-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .source-tag {
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .source-manual { background: #dcfce7; color: #166534; }
+  .source-grammar { background: #ffe4e6; color: #9f1239; }
+  .source-cypher { background: #fef3c7; color: #92400e; }
+
+  /* Inline regex-style character span highlight strip */
+  .span-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: 0.94rem;
+    padding: 6px 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .cspan {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 2px 5px;
+    border-radius: 4px;
+    line-height: 1.2;
+    font-weight: 700;
+  }
+  .cspan-match {
+    background: #fef08a;
+    color: #713f12;
+    border: 1px solid #eab308;
+  }
+  .cspan-affix {
+    background: #fbcfe8;
+    color: #831843;
+    border: 1px solid #ec4899;
+  }
+  .cspan-regex {
+    background: #bfdbfe;
+    color: #1e3a8a;
+    border: 1px solid #3b82f6;
+  }
+  .cspan-ortho {
+    background: #a7f3d0;
+    color: #064e3b;
+    border: 1px solid #10b981;
+  }
+  .cspan-pass {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    font-weight: 500;
+  }
+  .cspan .cspan-rule {
+    font-size: 0.62rem;
+    font-weight: 600;
+    opacity: 0.85;
+    margin-top: 1px;
+  }
 </style>
 </head>
 <body>
@@ -269,7 +531,7 @@ export function renderWorkbenchHtml(): string {
 </header>
 
 <nav id="tabs">
-  <button data-tab="playground" class="active">Playground</button>
+  <button data-tab="playground" class="active">Live Translator</button>
   <button data-tab="lexicon">Lexicon</button>
   <button data-tab="ortho">Orthography</button>
   <button data-tab="cypher">Cypher</button>
@@ -279,21 +541,68 @@ export function renderWorkbenchHtml(): string {
 </nav>
 
 <main>
-  <!-- Playground -->
+  <!-- Live Translator & Playground -->
   <section id="panel-playground" class="panel active">
-    <div class="grid-2">
-      <div class="card">
-        <h2>Gloss Translator</h2>
-        <div class="form-row">
-          <div class="field">
-            <label for="tr-input">Space-separated English glosses</label>
-            <input id="tr-input" placeholder="e.g. sun see moon" value="sun see moon" />
-          </div>
-          <button id="tr-run" class="primary">Translate</button>
+    <div class="card">
+      <div class="form-row" style="align-items:flex-end;">
+        <div class="field" style="flex:3; min-width:260px;">
+          <label for="live-input">English sentence (translates live with rule-layer trace)</label>
+          <input id="live-input" class="live-input" value="Do you want the red ball?" placeholder="Type an English sentence..." />
         </div>
-        <div id="tr-out" class="output-box">Run a translation to inspect phonemic, script, and token resolution.</div>
+        <div class="field narrow" style="flex:0 0 185px;">
+          <label for="live-mood">Mood</label>
+          <select id="live-mood" style="padding:9px 8px;">
+            <option value="auto">Auto-detect</option>
+            <option value="declarative">Declarative (∅)</option>
+            <option value="interrogative">Interrogative (eb)</option>
+            <option value="subjunctive">Subjunctive (at)</option>
+          </select>
+        </div>
+        <button id="live-run" class="primary" style="padding:9px 16px;">Trace</button>
+      </div>
+      <div class="preset-row">
+        <span class="muted" style="font-size:0.78rem; font-weight:600;">Examples:</span>
+        <button type="button" class="preset-btn" data-preset="I want the red ball" data-mood="auto">I want the red ball</button>
+        <button type="button" class="preset-btn" data-preset="Do you want the red ball?" data-mood="auto">Do you want the red ball?</button>
+        <button type="button" class="preset-btn" data-preset="I want the red ball" data-mood="subjunctive">Subjunctive: I want the red ball</button>
+        <button type="button" class="preset-btn" data-preset="I quickly see the more cold moon" data-mood="auto">I quickly see the more cold moon</button>
+        <button type="button" class="preset-btn" data-preset="You help the most special friend" data-mood="auto">You help the most special friend</button>
       </div>
 
+      <div id="live-error" class="output-box" style="display:none; color:var(--danger); background:var(--danger-bg);"></div>
+
+      <div class="headline-grid" style="margin-top:14px;">
+        <div class="headline-box">
+          <div class="label">Gan Surface</div>
+          <div id="live-surface" class="val">—</div>
+        </div>
+        <div class="headline-box">
+          <div class="label">Orthography Script</div>
+          <div id="live-script" class="val mono">—</div>
+        </div>
+        <div class="headline-box">
+          <div class="label">Interlinear Gloss</div>
+          <div id="live-gloss" class="val gloss">—</div>
+        </div>
+      </div>
+
+      <div class="legend" aria-label="Constituent color legend">
+        <span class="badge role-verb">VERB</span>
+        <span class="badge role-adverb">ADVERB</span>
+        <span class="badge role-pronoun">PRONOUN</span>
+        <span class="badge role-copula">COPULA</span>
+        <span class="badge role-article">ARTICLE</span>
+        <span class="badge role-noun">NOUN</span>
+        <span class="badge role-adjective">ADJECTIVE / DEG</span>
+        <span class="badge role-preposition">PREP</span>
+        <span class="badge role-auxiliary">STRIPPED AUX</span>
+      </div>
+      <div class="muted" style="font-size:0.76rem; margin-bottom:10px;">Tip: hover any token chip to trace that word across all 5 layers.</div>
+
+      <div id="live-layers"></div>
+    </div>
+
+    <div class="grid-2">
       <div class="card">
         <h2>Orthography Encode / Decode</h2>
         <div class="form-row">
@@ -313,18 +622,18 @@ export function renderWorkbenchHtml(): string {
         </div>
         <div id="ortho-dec-out" class="output-box">—</div>
       </div>
-    </div>
 
-    <div class="card">
-      <h2>Cypher Generator Preview</h2>
-      <div class="form-row">
-        <div class="field">
-          <label for="cypher-prev-in">Input gloss / stem</label>
-          <input id="cypher-prev-in" placeholder="star" />
+      <div class="card">
+        <h2>Cypher Generator Preview</h2>
+        <div class="form-row">
+          <div class="field">
+            <label for="cypher-prev-in">Input gloss / stem</label>
+            <input id="cypher-prev-in" placeholder="walking" value="walking" />
+          </div>
+          <button id="cypher-prev-btn">Generate</button>
         </div>
-        <button id="cypher-prev-btn">Generate</button>
+        <div id="cypher-prev-out" class="output-box">—</div>
       </div>
-      <div id="cypher-prev-out" class="output-box">—</div>
     </div>
   </section>
 
@@ -477,7 +786,7 @@ export function renderWorkbenchHtml(): string {
           </div>
           <div class="field">
             <label for="cypher-pattern">Pattern</label>
-            <input id="cypher-pattern" placeholder="e.g. a (blank for prefix/suffix)" />
+            <input id="cypher-pattern" placeholder="e.g. a (blank for unconditional)" />
           </div>
           <div class="field">
             <label for="cypher-replacement">Replacement</label>
@@ -504,6 +813,7 @@ export function renderWorkbenchHtml(): string {
     </div>
     <div class="card">
       <h2>Cypher Rules</h2>
+      <p class="muted" style="margin-top:0;">Equal-priority <code>char_map</code> rules apply simultaneously in a single pass. <code>prefix</code>/<code>suffix</code> rules match their pattern on the word edge.</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -527,20 +837,95 @@ export function renderWorkbenchHtml(): string {
   <section id="panel-grammar" class="panel">
     <div class="card">
       <h2>Grammar Specification</h2>
-      <p class="muted">Edits save directly to SQLite (<code>grammar_spec</code>). Use <strong>Persist to Seeds</strong> to write back to <code>data/seed/grammar.seed.json</code>.</p>
+      <p class="muted">Edits save directly to SQLite (<code>grammar_spec</code>) and immediately affect the Live Translator. Use <strong>Persist to Seeds</strong> to write back to <code>data/seed/grammar.seed.json</code>.</p>
       <div class="form-row">
         <div class="field">
           <label for="gram-order">Word Order (comma-separated)</label>
-          <input id="gram-order" placeholder="subject, verb, object" />
+          <input id="gram-order" placeholder="verb, subject, object" />
         </div>
         <div class="field">
           <label for="gram-slots">Affix Slots (comma-separated)</label>
           <input id="gram-slots" placeholder="prefix, stem, suffix" />
         </div>
       </div>
-      <div class="field" style="margin-bottom:10px;">
+
+      <h3>Modifiers</h3>
+      <div class="grid-2">
+        <div class="field">
+          <label for="gram-adv-pos">Adverb Position</label>
+          <select id="gram-adv-pos">
+            <option value="after_verb">after_verb</option>
+            <option value="before_verb">before_verb</option>
+            <option value="clause_final">clause_final</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gram-adj-pos">Adjective Position</label>
+          <select id="gram-adj-pos">
+            <option value="after_noun">after_noun</option>
+            <option value="before_noun">before_noun</option>
+          </select>
+        </div>
+      </div>
+
+      <h3>Articles</h3>
+      <div class="grid-3">
+        <div class="field">
+          <label for="gram-art-def">Definite Article ("the")</label>
+          <input id="gram-art-def" placeholder="se (blank to omit)" />
+        </div>
+        <div class="field">
+          <label for="gram-art-indef">Indefinite Article ("a/an")</label>
+          <input id="gram-art-indef" placeholder="(blank to omit)" />
+        </div>
+        <div class="field">
+          <label for="gram-art-pos">Article Position</label>
+          <select id="gram-art-pos">
+            <option value="before_noun">before_noun</option>
+            <option value="after_noun">after_noun</option>
+          </select>
+        </div>
+      </div>
+
+      <h3>Mood Copulas</h3>
+      <div class="grid-3">
+        <div class="field">
+          <label for="gram-cop-pos">Copula Position</label>
+          <select id="gram-cop-pos">
+            <option value="after_subject">after_subject</option>
+            <option value="clause_initial">clause_initial</option>
+            <option value="clause_final">clause_final</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gram-cop-decl">Declarative (blank = omitted)</label>
+          <input id="gram-cop-decl" placeholder="(omitted)" />
+        </div>
+        <div class="field">
+          <label for="gram-cop-int">Interrogative</label>
+          <input id="gram-cop-int" placeholder="eb" />
+        </div>
+        <div class="field">
+          <label for="gram-cop-subj">Subjunctive</label>
+          <input id="gram-cop-subj" placeholder="at" />
+        </div>
+      </div>
+
+      <h3>Degree Prefixes</h3>
+      <div class="grid-2">
+        <div class="field">
+          <label for="gram-deg-comp">Comparative Prefix ("more")</label>
+          <input id="gram-deg-comp" placeholder="tso-" />
+        </div>
+        <div class="field">
+          <label for="gram-deg-sup">Superlative Prefix ("most")</label>
+          <input id="gram-deg-sup" placeholder="tsola-" />
+        </div>
+      </div>
+
+      <div class="field" style="margin:14px 0 10px;">
         <label for="gram-agreement">Agreement Rules (JSON array of <code>{"feature": "...", "targets": ["..."]}</code>)</label>
-        <textarea id="gram-agreement" rows="6"></textarea>
+        <textarea id="gram-agreement" rows="4"></textarea>
       </div>
       <button id="gram-save" class="primary">Save Grammar</button>
     </div>
@@ -683,6 +1068,214 @@ export function renderWorkbenchHtml(): string {
     return data;
   }
 
+  function roleClass(role) {
+    const allowed = new Set(['verb', 'adverb', 'pronoun', 'copula', 'article', 'noun', 'adjective', 'preposition', 'auxiliary', 'degree']);
+    return 'role-' + (allowed.has(role) ? role : 'other');
+  }
+
+  function bindCrossLayerHover(root) {
+    const items = root.querySelectorAll('[data-token-id]');
+    items.forEach(item => {
+      item.addEventListener('mouseenter', () => {
+        const id = item.getAttribute('data-token-id');
+        items.forEach(other => {
+          if (other.getAttribute('data-token-id') === id) {
+            other.classList.add('highlighted');
+            other.classList.remove('dimmed');
+          } else {
+            other.classList.add('dimmed');
+            other.classList.remove('highlighted');
+          }
+        });
+      });
+      item.addEventListener('mouseleave', () => {
+        items.forEach(other => other.classList.remove('highlighted', 'dimmed'));
+      });
+    });
+  }
+
+  function renderCharSpan(inText, outText, cls, ruleLabel) {
+    const children = [el('span', { text: inText || '∅' })];
+    if (ruleLabel) children.push(el('span', { class: 'cspan-rule', text: ruleLabel }));
+    const node = el('span', { class: 'cspan ' + cls }, children);
+    if (outText && ruleLabel) node.title = inText + ' → ' + outText + ' (' + ruleLabel + ')';
+    return node;
+  }
+
+  function renderLiveTranslation(res) {
+    $('live-error').style.display = 'none';
+    $('live-surface').textContent = res.surface || '—';
+    $('live-script').textContent = res.script || '—';
+    $('live-gloss').textContent = res.interlinearGloss || '—';
+
+    const container = $('live-layers');
+    container.innerHTML = '';
+
+    // Layer 1: Input Parse & Mood
+    const moodBadgeClass = res.mood === 'interrogative' ? 'warn' : res.mood === 'subjunctive' ? 'danger' : 'ok';
+    const l1Tokens = el('div', { class: 'token-stream' }, res.layer1.tokens.map(t =>
+      el('div', {
+        class: 'tok ' + roleClass(t.pos),
+        'data-token-id': t.id,
+        title: t.lexiconHit ? ('Lexicon hit (' + t.lexiconPos + ')') : ('Inferred POS: ' + t.pos)
+      }, [
+        el('span', { class: 'tok-word', text: t.raw }),
+        el('span', { class: 'tok-meta', text: t.pos + (t.lexiconHit ? ' · lex' : ' · inf') })
+      ])
+    ));
+    container.appendChild(el('div', { class: 'layer-card' }, [
+      el('div', { class: 'layer-head' }, [
+        el('div', { class: 'layer-title' }, [el('span', { class: 'layer-num', text: '1' }), 'Input Parse & Mood Detection']),
+        el('span', { class: 'badge ' + moodBadgeClass, text: 'Mood: ' + res.mood.toUpperCase() + ' — ' + res.moodReason })
+      ]),
+      el('div', { class: 'layer-body' }, [res.layer1.tokens.length ? l1Tokens : el('span', { class: 'muted', text: 'Type words above to begin tracing.' })])
+    ]));
+
+    // Layer 2: Morphology & Degree Rewrites
+    const l2Body = [];
+    if (res.layer2.events.length) {
+      l2Body.push(el('div', { style: 'margin-bottom:8px;' }, res.layer2.events.map(ev =>
+        el('span', { class: 'rewrite-pill', title: ev.description }, [
+          el('code', { text: ev.before }),
+          el('span', { text: '⇒' }),
+          el('code', { text: ev.after }),
+          el('span', { class: 'muted', style: 'font-size:0.74rem;', text: '(' + ev.rule + ')' })
+        ])
+      )));
+    } else {
+      l2Body.push(el('div', { class: 'muted', text: 'No morphological rewrites triggered for this sentence.', style: 'font-size:0.82rem;margin-bottom:6px;' }));
+    }
+    l2Body.push(el('div', { class: 'token-stream' }, res.layer2.tokens.map(t =>
+      el('div', { class: 'tok ' + roleClass(t.pos), 'data-token-id': t.id }, [
+        el('span', { class: 'tok-word', text: t.degreePrefix ? (t.degreePrefix + t.raw) : t.raw }),
+        el('span', { class: 'tok-meta', text: t.degree ? t.degree : t.pos })
+      ])
+    )));
+    container.appendChild(el('div', { class: 'layer-card' }, [
+      el('div', { class: 'layer-head' }, [
+        el('div', { class: 'layer-title' }, [el('span', { class: 'layer-num', text: '2' }), 'Morphology & Degree Rewrites']),
+        el('span', { class: 'muted', style: 'font-size:0.76rem;', text: res.layer2.events.length + ' rewrite(s)' })
+      ]),
+      el('div', { class: 'layer-body' }, l2Body)
+    ]));
+
+    // Layer 3: Syntactic Reordering
+    const l3Rules = el('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;' }, res.layer3.activeRules.map(r =>
+      el('span', { class: 'rule-chip', text: r })
+    ));
+    const l3Tokens = el('div', { class: 'token-stream' }, res.layer3.tokens.map(t =>
+      el('div', { class: 'tok ' + roleClass(t.pos), 'data-token-id': t.id, title: t.ruleNote || t.slot || '' }, [
+        el('span', { class: 'tok-word', text: t.pos === 'article' || t.pos === 'copula' ? t.lookupGloss : (t.degreePrefix ? t.degreePrefix + t.raw : t.raw) }),
+        el('span', { class: 'tok-meta', text: t.slot || t.pos }),
+        t.ruleNote ? el('span', { class: 'tok-sub', text: t.ruleNote }) : null
+      ])
+    ));
+    container.appendChild(el('div', { class: 'layer-card' }, [
+      el('div', { class: 'layer-head' }, [
+        el('div', { class: 'layer-title' }, [el('span', { class: 'layer-num', text: '3' }), 'Syntactic Reordering']),
+        l3Rules
+      ]),
+      el('div', { class: 'layer-body' }, [l3Tokens])
+    ]));
+
+    // Layer 4: Lexical & Cypher Character Trace
+    const l4Cards = el('div', { class: 'word-trace-grid' }, res.layer4.tokens.map(tok => {
+      const top = el('div', { class: 'word-trace-top' }, [
+        el('span', { class: 'badge ' + roleClass(tok.role), text: tok.slot, style: 'padding:1px 7px;font-size:0.7rem;' }),
+        el('span', { class: 'source-tag source-' + tok.source, text: tok.source })
+      ]);
+      const bodyNodes = [];
+      if (tok.source === 'cypher' && tok.cypherTrace && tok.cypherTrace.tiers.length) {
+        bodyNodes.push(el('div', { class: 'muted', style: 'font-size:0.74rem;margin-bottom:4px;', text: tok.baseInput + ' → ' + tok.phonemic }));
+        tok.cypherTrace.tiers.forEach((tier, tierIdx) => {
+          const stripChildren = [];
+          if (tierIdx === 0 && tok.degreePrefix) {
+            stripChildren.push(renderCharSpan(tok.degreePrefix, tok.degreePrefix, 'cspan-affix', 'deg'));
+          }
+          for (const s of tier.spans) {
+            if (s.rule) {
+              const cls = s.rule.ruleType === 'prefix' || s.rule.ruleType === 'suffix' ? 'cspan-affix' : 'cspan-match';
+              const lbl = s.rule.ruleType === 'suffix' ? 'suf→' + s.outputText : s.rule.ruleType === 'prefix' ? 'pre→' + s.outputText : '→' + s.outputText;
+              stripChildren.push(renderCharSpan(s.inputText, s.outputText, cls, lbl));
+            } else {
+              stripChildren.push(renderCharSpan(s.inputText, s.outputText, 'cspan-pass', ''));
+            }
+          }
+          if (tok.cypherTrace.tiers.length > 1) {
+            bodyNodes.push(el('div', { class: 'muted', style: 'font-size:0.68rem;margin:3px 0 2px;', text: 'Tier p' + tier.priority + ': ' + tier.input + ' → ' + tier.output }));
+          }
+          bodyNodes.push(el('div', { class: 'span-strip', style: tierIdx > 0 ? 'margin-top:2px;' : '' }, stripChildren));
+          for (const sc of tier.soundChanges) {
+            const scSpans = sc.spans.map(s => s.rule
+              ? renderCharSpan(s.inputText, s.outputText, 'cspan-regex', '/' + sc.rule.pattern + '/→' + s.outputText)
+              : renderCharSpan(s.inputText, s.outputText, 'cspan-pass', '')
+            );
+            bodyNodes.push(el('div', { class: 'span-strip', style: 'margin-top:4px;' }, scSpans));
+          }
+        });
+      } else {
+        bodyNodes.push(el('div', { class: 'mono', style: 'font-size:0.95rem;font-weight:700;' }, [
+          (tok.displayGloss || tok.gloss) + ' → ' + tok.phonemic
+        ]));
+        if (tok.degreePrefix) {
+          bodyNodes.push(el('div', { class: 'span-strip', style: 'margin-top:4px;' }, [
+            renderCharSpan(tok.degreePrefix, tok.degreePrefix, 'cspan-affix', 'degree'),
+            renderCharSpan(tok.basePhonemic, tok.basePhonemic, 'cspan-pass', 'lexicon')
+          ]));
+        }
+      }
+      return el('div', { class: 'word-trace-card', 'data-token-id': tok.tokenId }, [top, ...bodyNodes]);
+    }));
+    container.appendChild(el('div', { class: 'layer-card' }, [
+      el('div', { class: 'layer-head' }, [
+        el('div', { class: 'layer-title' }, [el('span', { class: 'layer-num', text: '4' }), 'Lexical & Cypher Resolution Trace']),
+        el('span', { class: 'muted', style: 'font-size:0.76rem;', text: 'Yellow = simultaneous char_map · Pink = affix · Blue = sound_change' })
+      ]),
+      el('div', { class: 'layer-body' }, [l4Cards])
+    ]));
+
+    // Layer 5: Orthography Span Trace
+    const orthoSpans = el('div', { class: 'span-strip' }, res.layer5.spans.map(s => {
+      if (s.rule) {
+        return renderCharSpan(s.phonemicText, s.scriptText, 'cspan-ortho', '→' + s.scriptText);
+      }
+      return renderCharSpan(s.phonemicText === ' ' ? '␣' : s.phonemicText, s.scriptText, 'cspan-pass', '');
+    }));
+    const l5Body = [orthoSpans];
+    if (res.layer5.warnings.length) {
+      l5Body.push(el('div', { class: 'muted', style: 'color:var(--warn);margin-top:6px;font-size:0.8rem;', text: res.layer5.warnings.join(' ') }));
+    }
+    container.appendChild(el('div', { class: 'layer-card' }, [
+      el('div', { class: 'layer-head' }, [
+        el('div', { class: 'layer-title' }, [el('span', { class: 'layer-num', text: '5' }), 'Orthography Character Trace']),
+        el('span', { class: 'muted', style: 'font-size:0.76rem;', text: 'Green = ortho_rules match' })
+      ]),
+      el('div', { class: 'layer-body' }, l5Body)
+    ]));
+
+    bindCrossLayerHover(container);
+  }
+
+  let liveTimer;
+  async function runLiveTranslation() {
+    const text = $('live-input').value;
+    const mood = $('live-mood').value;
+    try {
+      const res = await api('/api/translate/live', {
+        method: 'POST',
+        body: JSON.stringify({ text, mood })
+      });
+      renderLiveTranslation(res);
+    } catch (err) {
+      $('live-error').textContent = err.message;
+      $('live-error').style.display = 'block';
+    }
+  }
+  function scheduleLiveTranslation() {
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => { runLiveTranslation(); }, 120);
+  }
+
   function renderAuth() {
     const badge = $('auth-badge');
     const box = $('token-box');
@@ -798,9 +1391,21 @@ export function renderWorkbenchHtml(): string {
   }
 
   function renderGrammar() {
-    $('gram-order').value = (state.grammar.wordOrder || []).join(', ');
-    $('gram-slots').value = (state.grammar.affixSlots || []).join(', ');
-    $('gram-agreement').value = JSON.stringify(state.grammar.agreementRules || [], null, 2);
+    const g = state.grammar || {};
+    $('gram-order').value = (g.wordOrder || []).join(', ');
+    $('gram-slots').value = (g.affixSlots || []).join(', ');
+    $('gram-adv-pos').value = g.modifiers?.adverbPosition || 'after_verb';
+    $('gram-adj-pos').value = g.modifiers?.adjectivePosition || 'after_noun';
+    $('gram-art-def').value = g.articles?.definite ?? '';
+    $('gram-art-indef').value = g.articles?.indefinite ?? '';
+    $('gram-art-pos').value = g.articles?.position || 'before_noun';
+    $('gram-cop-pos').value = g.moodCopulas?.position || 'after_subject';
+    $('gram-cop-decl').value = g.moodCopulas?.declarative ?? '';
+    $('gram-cop-int').value = g.moodCopulas?.interrogative ?? '';
+    $('gram-cop-subj').value = g.moodCopulas?.subjunctive ?? '';
+    $('gram-deg-comp').value = g.degree?.comparativePrefix ?? 'tso-';
+    $('gram-deg-sup').value = g.degree?.superlativePrefix ?? 'tsola-';
+    $('gram-agreement').value = JSON.stringify(g.agreementRules || [], null, 2);
   }
 
   function renderCorpus() {
@@ -882,6 +1487,7 @@ export function renderWorkbenchHtml(): string {
       renderCorpus();
       await loadLexicon();
       await loadChecks();
+      await runLiveTranslation();
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -930,17 +1536,19 @@ export function renderWorkbenchHtml(): string {
     }
   });
 
-  // Playground
-  $('tr-run').addEventListener('click', async () => {
-    try {
-      const text = $('tr-input').value.trim();
-      const glosses = text ? text.split(/\\s+/) : [];
-      const res = await api('/api/translate', { method: 'POST', body: JSON.stringify({ glosses }) });
-      $('tr-out').textContent = JSON.stringify(res, null, 2);
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+  // Live translator wiring
+  $('live-input').addEventListener('input', scheduleLiveTranslation);
+  $('live-mood').addEventListener('change', () => runLiveTranslation());
+  $('live-run').addEventListener('click', () => runLiveTranslation());
+  document.querySelectorAll('.preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $('live-input').value = btn.getAttribute('data-preset') || '';
+      $('live-mood').value = btn.getAttribute('data-mood') || 'auto';
+      runLiveTranslation();
+    });
   });
+
+  // Ortho & Cypher playgrounds
   $('ortho-enc-btn').addEventListener('click', async () => {
     try {
       const res = await api('/api/ortho/encode', { method: 'POST', body: JSON.stringify({ text: $('ortho-enc-in').value }) });
@@ -999,6 +1607,7 @@ export function renderWorkbenchHtml(): string {
       await api('/api/lexicon/' + id, { method: 'DELETE' });
       await loadLexicon();
       await loadSync();
+      await runLiveTranslation();
       toast('Deleted lexicon entry');
     } catch (err) { toast(err.message, 'error'); }
   }
@@ -1022,6 +1631,7 @@ export function renderWorkbenchHtml(): string {
       resetLexForm();
       await loadLexicon();
       await loadSync();
+      await runLiveTranslation();
       toast(id ? 'Updated lexicon entry' : 'Added lexicon entry');
     } catch (err) { toast(err.message, 'error'); }
   });
@@ -1059,6 +1669,7 @@ export function renderWorkbenchHtml(): string {
       renderOrtho();
       await loadLexicon();
       await loadSync();
+      await runLiveTranslation();
       toast('Deleted orthography rule');
     } catch (err) { toast(err.message, 'error'); }
   }
@@ -1081,6 +1692,7 @@ export function renderWorkbenchHtml(): string {
       renderOrtho();
       await loadLexicon();
       await loadSync();
+      await runLiveTranslation();
       toast(id ? 'Updated orthography rule' : 'Added orthography rule');
     } catch (err) { toast(err.message, 'error'); }
   });
@@ -1117,6 +1729,7 @@ export function renderWorkbenchHtml(): string {
       state.cypherRules = await api('/api/cypher-rules');
       renderCypher();
       await loadSync();
+      await runLiveTranslation();
       toast('Deleted cypher rule');
     } catch (err) { toast(err.message, 'error'); }
   }
@@ -1138,6 +1751,7 @@ export function renderWorkbenchHtml(): string {
       state.cypherRules = await api('/api/cypher-rules');
       renderCypher();
       await loadSync();
+      await runLiveTranslation();
       toast(id ? 'Updated cypher rule' : 'Added cypher rule');
     } catch (err) { toast(err.message, 'error'); }
   });
@@ -1146,15 +1760,36 @@ export function renderWorkbenchHtml(): string {
   $('gram-save').addEventListener('click', async () => {
     try {
       const splitList = v => v.split(',').map(s => s.trim()).filter(Boolean);
+      const nullable = v => { const t = v.trim(); return t.length ? t : null; };
       const agreementRules = JSON.parse($('gram-agreement').value || '[]');
       const body = {
         wordOrder: splitList($('gram-order').value),
         affixSlots: splitList($('gram-slots').value),
-        agreementRules
+        agreementRules,
+        modifiers: {
+          adverbPosition: $('gram-adv-pos').value,
+          adjectivePosition: $('gram-adj-pos').value
+        },
+        articles: {
+          definite: nullable($('gram-art-def').value),
+          indefinite: nullable($('gram-art-indef').value),
+          position: $('gram-art-pos').value
+        },
+        moodCopulas: {
+          position: $('gram-cop-pos').value,
+          declarative: nullable($('gram-cop-decl').value),
+          interrogative: nullable($('gram-cop-int').value),
+          subjunctive: nullable($('gram-cop-subj').value)
+        },
+        degree: {
+          comparativePrefix: $('gram-deg-comp').value,
+          superlativePrefix: $('gram-deg-sup').value
+        }
       };
       state.grammar = await api('/api/grammar', { method: 'PUT', body: JSON.stringify(body) });
       renderGrammar();
       await loadSync();
+      await runLiveTranslation();
       toast('Saved grammar specification');
     } catch (err) { toast(err.message, 'error'); }
   });

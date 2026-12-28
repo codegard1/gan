@@ -150,15 +150,15 @@
     "priority": 100
   },
   {
-    "ruleType": "suffix",
-    "pattern": "ing",
-    "replacement": "ya",
-    "priority": 100
-  },
-  {
     "ruleType": "char_map",
     "pattern": "g",
     "replacement": "s",
+    "priority": 100
+  },
+  {
+    "ruleType": "suffix",
+    "pattern": "ing",
+    "replacement": "ya",
     "priority": 100
   }
 ]

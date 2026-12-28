@@ -6,5 +6,7 @@ export * from './core/orthography.js';
 export * from './core/grammar.js';
 export * from './core/corpus.js';
 export * from './core/seeds.js';
+export * from './core/backfill.js';
 export * from './engine/translator.js';
+export * from './sync/mongo-sync.js';
 export * from './web/server.js';
