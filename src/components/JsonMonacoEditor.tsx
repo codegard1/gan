@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { Badge, Button, Text } from '@fluentui/react-components';
 import { CheckmarkCircleRegular, ErrorCircleRegular, SaveRegular } from '@fluentui/react-icons';
+import { validateJsonPayload } from '../core/validation.js';
 import { useAppContext } from './FluentProviders';
 import type { JsonDomain } from './types';
 
@@ -177,20 +178,15 @@ export function JsonMonacoEditor({
     });
   };
 
-  // Live Zod + regex validation via API
+  // Live Zod + regex validation client-side (zero Netlify Function calls)
   useEffect(() => {
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       setValidating(true);
       try {
-        const res = await fetch('/api/validate-json', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ domain, content: value })
-        });
-        const data = await res.json();
-        setValid(Boolean(data.valid));
-        setCount(Number(data.count ?? 0));
-        const nextErrors: ValidationError[] = Array.isArray(data.errors) ? data.errors : [];
+        const data = validateJsonPayload(domain, value);
+        setValid(data.valid);
+        setCount(data.count);
+        const nextErrors: ValidationError[] = data.errors;
         setErrors(nextErrors);
 
         const monaco = monacoRef.current;
@@ -210,12 +206,10 @@ export function JsonMonacoEditor({
             }))
           );
         }
-      } catch {
-        // leave previous state
       } finally {
         setValidating(false);
       }
-    }, 220);
+    }, 180);
     return () => clearTimeout(timer);
   }, [domain, value]);
 

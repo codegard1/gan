@@ -1,7 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { getDatabase, projectRoot } from '../db/client.js';
+import type { ConlangStore } from './store.js';
 import { GrammarSpecSchema, type GrammarSpec, type ResolvedToken } from './types.js';
 
 export type ResolvedGrammarConfig = {
@@ -81,30 +78,14 @@ export function resolveGrammarConfig(spec: GrammarSpec): ResolvedGrammarConfig {
   };
 }
 
-export function loadGrammar(path = resolve(projectRoot, 'data/seed/grammar.seed.json')): GrammarSpec {
-  return GrammarSpecSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+export function getGrammarSpec(store: ConlangStore): GrammarSpec {
+  return store.grammar ?? defaultGrammarSpec;
 }
 
-export function getGrammarSpec(
-  db: DatabaseSync = getDatabase(),
-  fallbackPath = resolve(projectRoot, 'data/seed/grammar.seed.json')
-): GrammarSpec {
-  const row = db.prepare('SELECT spec_json FROM grammar_spec WHERE id = 1').get() as { spec_json: string } | undefined;
-  if (row) {
-    return GrammarSpecSchema.parse(JSON.parse(row.spec_json));
-  }
-  if (existsSync(fallbackPath)) {
-    return loadGrammar(fallbackPath);
-  }
-  return defaultGrammarSpec;
-}
-
-export function saveGrammarSpec(input: GrammarSpec, db: DatabaseSync = getDatabase()): GrammarSpec {
+export function saveGrammarSpec(input: GrammarSpec, store: ConlangStore): GrammarSpec {
   const spec = GrammarSpecSchema.parse(input);
-  db.prepare(`INSERT INTO grammar_spec (id, spec_json, updated_at)
-    VALUES (1, ?, datetime('now'))
-    ON CONFLICT(id) DO UPDATE SET spec_json = excluded.spec_json, updated_at = datetime('now')`)
-    .run(JSON.stringify(spec));
+  store.grammar = spec;
+  store.grammarUpdatedAt = new Date().toISOString();
   return spec;
 }
 

@@ -1,10 +1,21 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getDatabase } from '../db/client.js';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { listCorpusEntries } from '../core/corpus.js';
 import { listCypherRules } from '../core/cypher.js';
-import { getGrammarSpec } from '../core/grammar.js';
+import { defaultGrammarSpec, getGrammarSpec } from '../core/grammar.js';
 import { listLexiconEntries } from '../core/lexicon.js';
 import { listOrthoRules } from '../core/orthography.js';
+import {
+  defaultSeedDir,
+  diffGrammar,
+  diffMultiset,
+  exportStoreBundle,
+  readSeedBundle,
+  seedStore,
+  writeSeedBundle,
+  type SeedBundle
+} from '../core/seeds.js';
+import { createStore } from '../core/store.js';
 import {
   createMongoDriver,
   resolveMongoConfig,
@@ -16,17 +27,20 @@ import {
   type MongoStoreDriver,
   type MongoSyncMetaDoc
 } from '../db/mongo.js';
+import { hydrateStoreFromMongo } from '../db/repository.js';
 
 export type MongoSyncReport = {
+  direction: 'import' | 'export';
   dryRun: boolean;
   dbName: string;
+  seedDir: string;
   syncedAt: string;
   domains: {
-    lexicon: { sqliteCount: number; mongoCount: number; added: number; updated: number; removed: number };
-    orthoRules: { sqliteCount: number; mongoCount: number; added: number; updated: number; removed: number };
-    cypherRules: { sqliteCount: number; mongoCount: number; added: number; updated: number; removed: number };
-    grammar: { sqliteCount: number; mongoCount: number; changed: boolean };
-    corpus: { sqliteCount: number; mongoCount: number; added: number; updated: number; removed: number };
+    lexicon: { sourceCount: number; targetCount: number; added: number; updated: number; removed: number };
+    orthoRules: { sourceCount: number; targetCount: number; added: number; updated: number; removed: number };
+    cypherRules: { sourceCount: number; targetCount: number; added: number; updated: number; removed: number };
+    grammar: { sourceCount: number; targetCount: number; changed: boolean };
+    corpus: { sourceCount: number; targetCount: number; added: number; updated: number; removed: number };
   };
 };
 
@@ -49,24 +63,29 @@ function diffById<T extends { _id: number | string }>(source: T[], target: T[]) 
   for (const doc of target) {
     if (!sourceIds.has(String(doc._id))) removed += 1;
   }
-  return { sqliteCount: source.length, mongoCount: target.length, added, updated, removed };
+  return { sourceCount: source.length, targetCount: target.length, added, updated, removed };
 }
 
-export async function syncSqliteToMongo(options: {
-  db?: DatabaseSync;
+export async function importSeedsToMongo(options: {
+  seedDir?: string;
   mongoUri?: string;
   mongoDbName?: string;
   dryRun?: boolean;
   driver?: MongoStoreDriver;
 } = {}): Promise<MongoSyncReport> {
-  const db = options.db ?? getDatabase();
+  const seedDir = options.seedDir ?? defaultSeedDir;
   const dryRun = options.dryRun ?? false;
   const cfg = resolveMongoConfig({ uri: options.mongoUri, dbName: options.mongoDbName });
   const ownsDriver = !options.driver;
   const driver = options.driver ?? createMongoDriver(cfg.uri, cfg.dbName);
 
   try {
-    const lexiconDocs: MongoLexiconDoc[] = listLexiconEntries({}, db).map(e => ({
+    const bundle = readSeedBundle(seedDir);
+    const store = createStore();
+    seedStore({ store, bundle, reset: true });
+    const now = new Date().toISOString();
+
+    const lexiconDocs: MongoLexiconDoc[] = listLexiconEntries({ sortBy: 'id' }, store).map(e => ({
       _id: e.id,
       gloss: e.gloss,
       phonemic: e.phonemic,
@@ -78,7 +97,7 @@ export async function syncSqliteToMongo(options: {
       updatedAt: e.updatedAt
     }));
 
-    const orthoDocs: MongoOrthoRuleDoc[] = listOrthoRules(db).map(r => ({
+    const orthoDocs: MongoOrthoRuleDoc[] = listOrthoRules(store).map(r => ({
       _id: r.id,
       phonemicSeq: r.phonemicSeq,
       scriptSeq: r.scriptSeq,
@@ -89,7 +108,7 @@ export async function syncSqliteToMongo(options: {
       glyphUrl: r.glyphUrl ?? null
     }));
 
-    const cypherDocs: MongoCypherRuleDoc[] = listCypherRules(db).map(r => ({
+    const cypherDocs: MongoCypherRuleDoc[] = listCypherRules(store).map(r => ({
       _id: r.id,
       ruleType: r.ruleType,
       pattern: r.pattern,
@@ -99,14 +118,14 @@ export async function syncSqliteToMongo(options: {
       notes: r.notes ?? null
     }));
 
-    const grammarSpec = getGrammarSpec(db);
+    const grammarSpec = getGrammarSpec(store);
     const grammarDoc: MongoGrammarDoc = {
       _id: 1,
       spec: grammarSpec,
-      updatedAt: new Date().toISOString()
+      updatedAt: now
     };
 
-    const corpusDocs: MongoCorpusDoc[] = listCorpusEntries(db).map(c => ({
+    const corpusDocs: MongoCorpusDoc[] = listCorpusEntries(store).map(c => ({
       _id: c.id,
       english: c.english,
       phonemic: c.phonemic,
@@ -149,15 +168,87 @@ export async function syncSqliteToMongo(options: {
     }
 
     return {
+      direction: 'import',
       dryRun,
       dbName: cfg.dbName,
+      seedDir,
       syncedAt,
       domains: {
         lexicon: lexiconDiff,
         orthoRules: orthoDiff,
         cypherRules: cypherDiff,
-        grammar: { sqliteCount: 1, mongoCount: current.grammar ? 1 : 0, changed: grammarChanged },
+        grammar: { sourceCount: 1, targetCount: current.grammar ? 1 : 0, changed: grammarChanged },
         corpus: corpusDiff
+      }
+    };
+  } finally {
+    if (ownsDriver) {
+      await driver.close();
+    }
+  }
+}
+
+function tryReadExistingSeedBundle(seedDir: string): SeedBundle {
+  const hasAny = [
+    'lexicon.seed.json',
+    'ortho_rules.seed.json',
+    'cypher_rules.seed.json',
+    'grammar.seed.json',
+    'corpus.seed.json'
+  ].some(name => existsSync(resolve(seedDir, name)));
+  if (!hasAny) {
+    return {
+      lexicon: [],
+      orthoRules: [],
+      cypherRules: [],
+      grammar: defaultGrammarSpec,
+      corpus: []
+    };
+  }
+  return readSeedBundle(seedDir);
+}
+
+export async function exportMongoToSeeds(options: {
+  seedDir?: string;
+  mongoUri?: string;
+  mongoDbName?: string;
+  dryRun?: boolean;
+  driver?: MongoStoreDriver;
+} = {}): Promise<MongoSyncReport> {
+  const seedDir = options.seedDir ?? defaultSeedDir;
+  const dryRun = options.dryRun ?? false;
+  const cfg = resolveMongoConfig({ uri: options.mongoUri, dbName: options.mongoDbName });
+  const ownsDriver = !options.driver;
+  const driver = options.driver ?? createMongoDriver(cfg.uri, cfg.dbName);
+
+  try {
+    const snapshot = await driver.readSnapshot();
+    const store = hydrateStoreFromMongo(snapshot);
+    const mongoBundle = exportStoreBundle(store);
+    const localBundle = tryReadExistingSeedBundle(seedDir);
+
+    const lexDiff = diffMultiset(mongoBundle.lexicon, localBundle.lexicon);
+    const orthoDiff = diffMultiset(mongoBundle.orthoRules, localBundle.orthoRules);
+    const cypherDiff = diffMultiset(mongoBundle.cypherRules, localBundle.cypherRules);
+    const grammarDiff = diffGrammar(mongoBundle.grammar, localBundle.grammar);
+    const corpusDiff = diffMultiset(mongoBundle.corpus, localBundle.corpus);
+
+    if (!dryRun) {
+      writeSeedBundle(mongoBundle, seedDir);
+    }
+
+    return {
+      direction: 'export',
+      dryRun,
+      dbName: cfg.dbName,
+      seedDir,
+      syncedAt: snapshot.meta?.syncedAt ?? new Date().toISOString(),
+      domains: {
+        lexicon: { sourceCount: lexDiff.dbCount, targetCount: lexDiff.seedCount, added: lexDiff.added, updated: 0, removed: lexDiff.removed },
+        orthoRules: { sourceCount: orthoDiff.dbCount, targetCount: orthoDiff.seedCount, added: orthoDiff.added, updated: 0, removed: orthoDiff.removed },
+        cypherRules: { sourceCount: cypherDiff.dbCount, targetCount: cypherDiff.seedCount, added: cypherDiff.added, updated: 0, removed: cypherDiff.removed },
+        grammar: { sourceCount: 1, targetCount: 1, changed: !grammarDiff.inSync },
+        corpus: { sourceCount: corpusDiff.dbCount, targetCount: corpusDiff.seedCount, added: corpusDiff.added, updated: 0, removed: corpusDiff.removed }
       }
     };
   } finally {

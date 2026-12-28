@@ -8,6 +8,7 @@ declare module 'netlify-identity-widget' {
       email?: string;
       token?: { access_token?: string };
       app_metadata?: { roles?: string[] };
+      jwt?: (force?: boolean) => Promise<string>;
     } | null;
     on(event: string, callback: (user?: unknown) => void): void;
     off(event: string, callback?: (user?: unknown) => void): void;

@@ -13,13 +13,11 @@
   },
   "include": [
     "src/index.ts",
-    "src/cli/**/*.ts",
     "src/core/**/*.ts",
     "src/db/**/*.ts",
     "src/engine/**/*.ts",
     "src/sync/**/*.ts",
     "src/auth/**/*.ts",
-    "src/server/**/*.ts",
-    "src/web/**/*.ts"
+    "src/server/**/*.ts"
   ]
 }

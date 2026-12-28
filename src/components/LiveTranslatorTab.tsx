@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -12,6 +12,10 @@ import {
   Tooltip
 } from '@fluentui/react-components';
 import { PlayRegular } from '@fluentui/react-icons';
+import { generateForm } from '../core/cypher.js';
+import { decode, encode } from '../core/orthography.js';
+import type { ConlangStore } from '../core/store.js';
+import { translateSentence } from '../engine/translator.js';
 import { OrthoScriptView } from './OrthoScriptView';
 import type { OrthoRuleRow } from './types';
 
@@ -33,17 +37,13 @@ function roleClass(role: string): string {
 
 export function LiveTranslatorTab({
   orthoRules,
-  apiFetch,
-  refreshKey
+  store
 }: {
   orthoRules: OrthoRuleRow[];
-  apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
-  refreshKey: number;
+  store: ConlangStore;
 }) {
   const [text, setText] = useState('Do you want the red ball?');
   const [mood, setMood] = useState<'auto' | 'declarative' | 'interrogative' | 'subjunctive'>('auto');
-  const [result, setResult] = useState<any>(null);
-  const [error, setError] = useState<string | null>(null);
   const [hoverTokenId, setHoverTokenId] = useState<string | null>(null);
 
   // Ortho & Cypher playgrounds
@@ -54,24 +54,19 @@ export function LiveTranslatorTab({
   const [cyphIn, setCyphIn] = useState('walking');
   const [cyphOut, setCyphOut] = useState<string>('');
 
-  const runLive = async (nextText = text, nextMood = mood) => {
+  const { result, error } = useMemo(() => {
     try {
-      setError(null);
-      const data = await apiFetch('/api/translate/live', {
-        method: 'POST',
-        body: JSON.stringify({ text: nextText, mood: nextMood })
-      });
-      setResult(data);
+      return {
+        result: translateSentence(text, { mood }, store),
+        error: null as string | null
+      };
     } catch (err) {
-      setError((err as Error).message);
+      return {
+        result: null,
+        error: (err as Error).message
+      };
     }
-  };
-
-  useEffect(() => {
-    const timer = setTimeout(() => { runLive(text, mood); }, 140);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, mood, refreshKey]);
+  }, [text, mood, store]);
 
   const tokenProps = (id: string) => ({
     onMouseEnter: () => setHoverTokenId(id),
@@ -114,8 +109,8 @@ export function LiveTranslatorTab({
               <Option value="subjunctive">Subjunctive (at)</Option>
             </Dropdown>
           </div>
-          <Button appearance="primary" size="large" icon={<PlayRegular />} onClick={() => runLive()}>
-            Trace
+          <Button appearance="primary" size="large" icon={<PlayRegular />} onClick={() => setText(t => t)}>
+            Live
           </Button>
         </div>
 
@@ -494,10 +489,7 @@ export function LiveTranslatorTab({
           <Text weight="semibold" size={400} style={{ display: 'block', marginBottom: 10 }}>Orthography Encode / Decode</Text>
           <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
             <Input value={encIn} onChange={(_, d) => setEncIn(d.value)} placeholder="Phonemic text" style={{ flex: 1 }} />
-            <Button appearance="primary" onClick={async () => {
-              const out = await apiFetch('/api/ortho/encode', { method: 'POST', body: JSON.stringify({ text: encIn }) });
-              setEncOut(out);
-            }}>Encode</Button>
+            <Button appearance="primary" onClick={() => setEncOut(encode(encIn, store))}>Encode</Button>
           </div>
           {encOut && (
             <div className="cw-output-box">
@@ -508,10 +500,7 @@ export function LiveTranslatorTab({
 
           <div style={{ display: 'flex', gap: 8, marginTop: 12, marginBottom: 8 }}>
             <Input value={decIn} onChange={(_, d) => setDecIn(d.value)} placeholder="Script text" style={{ flex: 1 }} />
-            <Button onClick={async () => {
-              const out = await apiFetch('/api/ortho/decode', { method: 'POST', body: JSON.stringify({ text: decIn }) });
-              setDecOut(out);
-            }}>Decode</Button>
+            <Button onClick={() => setDecOut(decode(decIn, store))}>Decode</Button>
           </div>
           {decOut && (
             <div className="cw-output-box">
@@ -524,10 +513,7 @@ export function LiveTranslatorTab({
           <Text weight="semibold" size={400} style={{ display: 'block', marginBottom: 10 }}>Cypher Generator Preview</Text>
           <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
             <Input value={cyphIn} onChange={(_, d) => setCyphIn(d.value)} placeholder="walking" style={{ flex: 1 }} />
-            <Button onClick={async () => {
-              const out = await apiFetch('/api/cypher/preview', { method: 'POST', body: JSON.stringify({ input: cyphIn }) });
-              setCyphOut(out.output);
-            }}>Generate</Button>
+            <Button onClick={() => setCyphOut(generateForm(cyphIn, undefined, store))}>Generate</Button>
           </div>
           <div className="cw-output-box cw-mono">{cyphOut || '—'}</div>
         </Card>

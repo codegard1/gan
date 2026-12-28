@@ -1,8 +1,7 @@
-import type { DatabaseSync } from 'node:sqlite';
 import nlp from 'compromise';
 import { words } from 'popular-english-words';
-import { getDatabase } from '../db/client.js';
 import { generateForm } from './cypher.js';
+import type { ConlangStore } from './store.js';
 
 export type BackfillEntry = {
   gloss: string;
@@ -153,10 +152,10 @@ export function classifyEnglishPos(word: string): string {
 export function generateBackfillEntries(options: {
   targetCount?: number;
   existingGlosses?: Set<string>;
-  db?: DatabaseSync;
-} = {}): BackfillEntry[] {
+  store: ConlangStore;
+}): BackfillEntry[] {
   const targetCount = options.targetCount ?? 3000;
-  const db = options.db ?? getDatabase();
+  const store = options.store;
   const existing = new Set<string>(
     [...(options.existingGlosses ?? [])].map(g => g.toLowerCase())
   );
@@ -177,7 +176,7 @@ export function generateBackfillEntries(options: {
     const pos = classifyEnglishPos(gloss);
     results.push({
       gloss,
-      phonemic: generateForm(gloss, pos, db),
+      phonemic: generateForm(gloss, pos, store),
       pos,
       isOverride: false,
       source: 'cypher',
@@ -190,36 +189,37 @@ export function generateBackfillEntries(options: {
 
 export function backfillLexicon(options: {
   targetCount?: number;
-  db?: DatabaseSync;
-} = {}): { inserted: number; skippedExisting: number; totalLexicon: number } {
-  const db = options.db ?? getDatabase();
+  store: ConlangStore;
+}): { inserted: number; skippedExisting: number; totalLexicon: number } {
+  const store = options.store;
   const targetCount = options.targetCount ?? 3000;
 
-  const existingRows = db.prepare('SELECT gloss FROM lexicon').all() as { gloss: string }[];
-  const existingGlosses = new Set(existingRows.map(r => r.gloss.toLowerCase()));
-  const entries = generateBackfillEntries({ targetCount, existingGlosses, db });
+  const existingGlosses = new Set(store.lexicon.map(r => r.gloss.toLowerCase()));
+  const entries = generateBackfillEntries({ targetCount, existingGlosses, store });
 
+  const now = new Date().toISOString();
   let inserted = 0;
-  db.exec('BEGIN');
-  try {
-    const stmt = db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, is_override, source, notes)
-      VALUES (?, ?, NULL, ?, 0, 'cypher', 'backfilled')`);
-    for (const entry of entries) {
-      stmt.run(entry.gloss, entry.phonemic, entry.pos);
-      inserted += 1;
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+  for (const entry of entries) {
+    store.lexicon.push({
+      id: store.allocateId('lexicon'),
+      gloss: entry.gloss,
+      phonemic: entry.phonemic,
+      scriptForm: null,
+      pos: entry.pos,
+      isOverride: false,
+      source: 'cypher',
+      notes: 'backfilled',
+      updatedAt: now
+    });
+    inserted += 1;
+  }
+  if (inserted > 0) {
+    store.bumpLexiconVersion();
   }
 
-  const totalLexicon = Number(
-    (db.prepare('SELECT COUNT(*) AS count FROM lexicon').get() as { count: number }).count
-  );
   return {
     inserted,
-    skippedExisting: existingRows.length,
-    totalLexicon
+    skippedExisting: existingGlosses.size,
+    totalLexicon: store.lexicon.length
   };
 }

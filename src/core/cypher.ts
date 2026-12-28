@@ -1,52 +1,47 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getDatabase } from '../db/client.js';
-import { CypherRuleSchema, type CypherRule, type CypherRuleInput, type CypherRuleType } from './types.js';
+import type { ConlangStore, StoredCypherRule } from './store.js';
+import { CypherRuleSchema, type CypherRuleInput, type CypherRuleType } from './types.js';
 
-type StoredRuleRow = {
-  id: number;
-  rule_type: CypherRuleType;
-  pattern: string;
-  replacement: string;
-  priority: number;
-  enabled: number;
-  notes: string | null;
-};
+export type { StoredCypherRule } from './store.js';
 
-export type StoredCypherRule = CypherRule & { id: number };
-
-export function listCypherRules(db: DatabaseSync = getDatabase()): StoredCypherRule[] {
-  const rows = db.prepare('SELECT id, rule_type, pattern, replacement, priority, enabled, notes FROM cypher_rules ORDER BY priority, id').all() as StoredRuleRow[];
-  return rows.map(row => ({
-    id: row.id,
-    ruleType: row.rule_type,
-    pattern: row.pattern,
-    replacement: row.replacement,
-    priority: row.priority,
-    enabled: row.enabled === 1,
-    notes: row.notes
-  }));
+export function listCypherRules(store: ConlangStore): StoredCypherRule[] {
+  return [...store.cypherRules]
+    .sort((a, b) => a.priority - b.priority || a.id - b.id)
+    .map(rule => ({ ...rule }));
 }
 
-export function createCypherRule(input: CypherRuleInput, db: DatabaseSync = getDatabase()): number {
+export function createCypherRule(input: CypherRuleInput, store: ConlangStore): number {
   const rule = CypherRuleSchema.parse(input);
-  const result = db.prepare(`INSERT INTO cypher_rules (rule_type, pattern, replacement, priority, enabled, notes)
-    VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled), rule.notes ?? null);
-  return Number(result.lastInsertRowid);
+  const id = store.allocateId('cypherRules');
+  store.cypherRules.push({
+    id,
+    ruleType: rule.ruleType,
+    pattern: rule.pattern,
+    replacement: rule.replacement,
+    priority: rule.priority,
+    enabled: rule.enabled,
+    notes: rule.notes ?? null
+  });
+  return id;
 }
 
-export function updateCypherRule(id: number, input: CypherRuleInput, db: DatabaseSync = getDatabase()): boolean {
+export function updateCypherRule(id: number, input: CypherRuleInput, store: ConlangStore): boolean {
   const rule = CypherRuleSchema.parse(input);
-  const result = db.prepare(`UPDATE cypher_rules
-    SET rule_type = ?, pattern = ?, replacement = ?, priority = ?, enabled = ?, notes = ?
-    WHERE id = ?`)
-    .run(rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled), rule.notes ?? null, id);
-  return Number(result.changes) > 0;
+  const existing = store.cypherRules.find(item => item.id === id);
+  if (!existing) return false;
+  existing.ruleType = rule.ruleType;
+  existing.pattern = rule.pattern;
+  existing.replacement = rule.replacement;
+  existing.priority = rule.priority;
+  existing.enabled = rule.enabled;
+  existing.notes = rule.notes ?? null;
+  return true;
 }
 
-export function deleteCypherRule(id: number, db: DatabaseSync = getDatabase()): boolean {
-  const result = db.prepare('DELETE FROM cypher_rules WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+export function deleteCypherRule(id: number, store: ConlangStore): boolean {
+  const idx = store.cypherRules.findIndex(item => item.id === id);
+  if (idx === -1) return false;
+  store.cypherRules.splice(idx, 1);
+  return true;
 }
 
 export type CypherRuleRef = {
@@ -88,13 +83,13 @@ export type CypherTrace = {
   tiers: CypherTierTrace[];
 };
 
-function toRuleRef(row: StoredRuleRow): CypherRuleRef {
+function toRuleRef(rule: StoredCypherRule): CypherRuleRef {
   return {
-    id: row.id,
-    ruleType: row.rule_type,
-    pattern: row.pattern,
-    replacement: row.replacement,
-    priority: row.priority
+    id: rule.id,
+    ruleType: rule.ruleType,
+    pattern: rule.pattern,
+    replacement: rule.replacement,
+    priority: rule.priority
   };
 }
 
@@ -163,15 +158,17 @@ function applySoundChangeWithTrace(text: string, rule: CypherRuleRef): CypherSou
   return { rule, input: text, output, spans };
 }
 
-export function traceCypherForm(input: string, _pos?: string, db: DatabaseSync = getDatabase()): CypherTrace {
-  const rows = db.prepare('SELECT id, rule_type, pattern, replacement, priority, enabled, notes FROM cypher_rules WHERE enabled = 1 ORDER BY priority, id').all() as StoredRuleRow[];
+export function traceCypherForm(input: string, _pos: string | undefined, store: ConlangStore): CypherTrace {
+  const rows = [...store.cypherRules]
+    .filter(r => r.enabled)
+    .sort((a, b) => a.priority - b.priority || a.id - b.id);
 
   const tiers: CypherTierTrace[] = [];
   if (rows.length === 0) {
     return { input, output: input, tiers };
   }
 
-  const tierGroups: { priority: number; rules: StoredRuleRow[] }[] = [];
+  const tierGroups: { priority: number; rules: StoredCypherRule[] }[] = [];
   for (const row of rows) {
     const last = tierGroups[tierGroups.length - 1];
     if (last && last.priority === row.priority) {
@@ -184,12 +181,12 @@ export function traceCypherForm(input: string, _pos?: string, db: DatabaseSync =
   let current = input;
   for (const group of tierGroups) {
     const tierInput = current;
-    const prefixRules = group.rules.filter(r => r.rule_type === 'prefix');
-    const suffixRules = group.rules.filter(r => r.rule_type === 'suffix');
+    const prefixRules = group.rules.filter(r => r.ruleType === 'prefix');
+    const suffixRules = group.rules.filter(r => r.ruleType === 'suffix');
     const charMapRules = group.rules
-      .filter(r => r.rule_type === 'char_map' && r.pattern.length > 0)
+      .filter(r => r.ruleType === 'char_map' && r.pattern.length > 0)
       .sort((a, b) => b.pattern.length - a.pattern.length || a.id - b.id);
-    const soundChangeRules = group.rules.filter(r => r.rule_type === 'sound_change');
+    const soundChangeRules = group.rules.filter(r => r.ruleType === 'sound_change');
 
     // 1. Match prefix rules against the start of tierInput
     let stemStart = 0;
@@ -304,6 +301,6 @@ export function traceCypherForm(input: string, _pos?: string, db: DatabaseSync =
   return { input, output: current, tiers };
 }
 
-export function generateForm(input: string, pos?: string, db: DatabaseSync = getDatabase()): string {
-  return traceCypherForm(input, pos, db).output;
+export function generateForm(input: string, pos: string | undefined, store: ConlangStore): string {
+  return traceCypherForm(input, pos, store).output;
 }

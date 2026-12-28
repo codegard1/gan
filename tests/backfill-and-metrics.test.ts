@@ -1,63 +1,54 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { DatabaseSync } from 'node:sqlite';
-import { openDatabase } from '../src/db/client.js';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { backfillLexicon } from '../src/core/backfill.js';
 import { encodeFast, segmentScriptGlyphs } from '../src/core/orthography.js';
-import { seedDatabase } from '../src/core/seeds.js';
+import { seedStore } from '../src/core/seeds.js';
+import { createStore, type ConlangStore } from '../src/core/store.js';
 import { translateSentence } from '../src/engine/translator.js';
 
 describe('backfill, NLP translator upgrades, provenance metrics, and glyph segmentation', () => {
-  let db: DatabaseSync;
+  let store: ConlangStore;
 
   beforeEach(() => {
-    db = openDatabase(':memory:');
-    seedDatabase({ db, reset: true });
+    store = createStore();
+    seedStore({ store, reset: true });
   });
 
-  afterEach(() => db.close());
-
   it('backfills common English words tagged with "backfilled" and proper POS without overriding manual entries', () => {
-    const initialBackfilled = Number(
-      (db.prepare("SELECT COUNT(*) AS count FROM lexicon WHERE notes = 'backfilled'").get() as { count: number }).count
-    );
-    const res = backfillLexicon({ targetCount: 150, db });
+    const initialBackfilled = store.lexicon.filter(r => r.notes === 'backfilled').length;
+    const res = backfillLexicon({ targetCount: 150, store });
     expect(res.inserted).toBe(150);
 
-    const backfilled = db.prepare("SELECT gloss, pos, is_override, source, notes FROM lexicon WHERE notes = 'backfilled'").all() as {
-      gloss: string; pos: string; is_override: number; source: string; notes: string;
-    }[];
+    const backfilled = store.lexicon.filter(r => r.notes === 'backfilled');
     expect(backfilled).toHaveLength(initialBackfilled + 150);
-    expect(backfilled.every(r => r.is_override === 0 && r.source === 'cypher' && r.notes === 'backfilled')).toBe(true);
+    expect(backfilled.every(r => r.isOverride === false && r.source === 'cypher' && r.notes === 'backfilled')).toBe(true);
 
     // Manual override for "want" must remain untouched
-    const want = db.prepare("SELECT phonemic, pos, is_override FROM lexicon WHERE gloss = 'want'").get() as {
-      phonemic: string; pos: string; is_override: number;
-    };
-    expect(want).toEqual({ phonemic: 'mot', pos: 'verb', is_override: 1 });
+    const want = store.lexicon.find(r => r.gloss === 'want');
+    expect(want).toMatchObject({ phonemic: 'mot', pos: 'verb', isOverride: true });
   });
 
   it('lemmatizes inflections, expands contractions, handles synthetic comparatives, and computes provenance metrics', () => {
-    backfillLexicon({ targetCount: 200, db });
+    backfillLexicon({ targetCount: 200, store });
 
-    // Inflected verb + plural noun -> manual overrides!
-    const inflected = translateSentence('I wanted the red balls', { mood: 'auto' }, db);
-    expect(inflected.surface).toBe('Mot a se kerr rab');
+    // Manual override for past-tense "wanted" ("ba mot") + plural noun "balls" -> manual overrides!
+    const inflected = translateSentence('I wanted the red balls', { mood: 'auto' }, store);
+    expect(inflected.surface).toBe('Ba mot a se kerr rab');
     expect(inflected.metrics.manualPct).toBeGreaterThan(50);
     expect(inflected.metrics.cypherPct).toBe(0);
 
     // Synthetic comparative ("redder" -> "tso-rab")
-    const synth = translateSentence('I see the redder moon', { mood: 'auto' }, db);
+    const synth = translateSentence('I see the redder moon', { mood: 'auto' }, store);
     expect(synth.phonemic).toBe('zaa a se tsoou tso-rab');
     expect(synth.metrics.grammarUnits).toBeGreaterThan(0);
 
     // Contraction + infinitive ("Don't you want to see the sun?")
-    const contr = translateSentence("Don't you want to see the sun?", { mood: 'auto' }, db);
+    const contr = translateSentence("Don't you want to see the sun?", { mood: 'auto' }, store);
     expect(contr.mood).toBe('interrogative');
     expect(contr.layer2.events.some(e => e.rule === 'expand_contraction')).toBe(true);
     expect(contr.layer2.events.some(e => e.rule === 'infinitive_marker')).toBe(true);
 
     // Provenance meter catches backfilled cypher words
-    const mixed = translateSentence('I help the important friend', { mood: 'auto' }, db);
+    const mixed = translateSentence('I help the important friend', { mood: 'auto' }, store);
     expect(mixed.metrics.cypherUnits).toBeGreaterThan(0);
     expect(mixed.metrics.backfilledWords).toBeGreaterThan(0);
     expect(mixed.metrics.manualUnits + mixed.metrics.grammarUnits + mixed.metrics.patternUnits + mixed.metrics.cypherUnits)

@@ -1,17 +1,16 @@
 import { expect, it } from 'vitest';
-import { openDatabase } from '../src/db/client.js';
 import { addCorpusEntry } from '../src/core/corpus.js';
+import { createOrthoRule } from '../src/core/orthography.js';
+import { createStore } from '../src/core/store.js';
 
 it('flags ambiguous and conflicting corpus transcriptions', () => {
-  const db = openDatabase(':memory:');
-  try {
-    db.exec("INSERT INTO ortho_rules (phonemic_seq, script_seq) VALUES ('a', 'x'), ('b', 'x')");
-    const id = addCorpusEntry({ english: 'example', phonemic: 'c', rawScript: 'x' }, db);
-    expect(db.prepare('SELECT needs_review, review_reason FROM corpus WHERE id = ?').get(id)).toMatchObject({
-      needs_review: 1,
-      review_reason: 'Ambiguous orthography; Script and phonemic transcription conflict'
-    });
-  } finally {
-    db.close();
-  }
+  const store = createStore();
+  createOrthoRule({ phonemicSeq: 'a', scriptSeq: 'x' }, store);
+  createOrthoRule({ phonemicSeq: 'b', scriptSeq: 'x' }, store);
+  const id = addCorpusEntry({ english: 'example', phonemic: 'c', rawScript: 'x' }, store);
+  const entry = store.corpus.find(c => c.id === id);
+  expect(entry).toMatchObject({
+    needsReview: true,
+    reviewReason: 'Ambiguous orthography; Script and phonemic transcription conflict'
+  });
 });

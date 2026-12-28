@@ -6,12 +6,6 @@ import {
   Button,
   Card,
   Checkbox,
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
-  DialogTrigger,
   Dropdown,
   Input,
   Option,
@@ -27,18 +21,19 @@ import {
 } from '@fluentui/react-components';
 import {
   AddRegular,
-  ArrowResetRegular,
+  ArrowDownloadRegular,
   ArrowSyncRegular,
   CodeRegular,
   DeleteRegular,
   EditRegular,
-  KeyRegular,
   PersonRegular,
   SaveRegular,
   SignOutRegular,
   WeatherMoonRegular,
   WeatherSunnyRegular
 } from '@fluentui/react-icons';
+import { checkLexiconConsistency } from '../core/orthography.js';
+import { createStore } from '../core/store.js';
 import { useAppContext } from './FluentProviders';
 import { JsonMonacoEditor } from './JsonMonacoEditor';
 import { LiveTranslatorTab } from './LiveTranslatorTab';
@@ -47,28 +42,32 @@ import { SortableFilterableTable, type ColumnDef, type FacetFilter } from './Sor
 import {
   BUILTIN_GLYPHS,
   type ApiMeta,
-  type ConsistencyReport,
+  type BootstrapPayload,
   type CorpusRow,
   type CypherRuleRow,
   type GrammarSpecData,
   type JsonDomain,
   type LexiconRow,
-  type OrthoRuleRow,
-  type SeedSyncStatus
+  type OrthoRuleRow
 } from './types';
 
 type TabKey = 'translator' | 'lexicon' | 'ortho' | 'cypher' | 'grammar' | 'corpus' | 'studio';
 
-const TOKEN_STORAGE = 'conlang_workbench_token';
+const DOMAIN_FILENAMES: Record<JsonDomain, string> = {
+  lexicon: 'lexicon.seed.json',
+  orthoRules: 'ortho_rules.seed.json',
+  cypherRules: 'cypher_rules.seed.json',
+  grammar: 'grammar.seed.json',
+  corpus: 'corpus.seed.json'
+};
 
 export function WorkbenchApp() {
   const toasterId = useId('toaster');
   const { dispatchToast } = useToastController(toasterId);
-  const { themeMode, toggleTheme, netlifyUser, openNetlifyLogin, logoutNetlify } = useAppContext();
+  const { themeMode, toggleTheme, netlifyUser, netlifyReady, openNetlifyLogin, logoutNetlify, getNetlifyJwt } = useAppContext();
 
   const [tab, setTab] = useState<TabKey>('translator');
   const [meta, setMeta] = useState<ApiMeta | null>(null);
-  const [sync, setSync] = useState<SeedSyncStatus | null>(null);
   const [lexicon, setLexicon] = useState<LexiconRow[]>([]);
   const [orthoRules, setOrthoRules] = useState<OrthoRuleRow[]>([]);
   const [cypherRules, setCypherRules] = useState<CypherRuleRow[]>([]);
@@ -82,12 +81,7 @@ export function WorkbenchApp() {
     degree: { comparativePrefix: 'tso-', superlativePrefix: 'tsola-' }
   });
   const [corpus, setCorpus] = useState<CorpusRow[]>([]);
-  const [checks, setChecks] = useState<ConsistencyReport | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-
-  // Auth token
-  const [tokenInput, setTokenInput] = useState('');
-  const [showTokenDialog, setShowTokenDialog] = useState(false);
 
   // JSON Studio state
   const [studioDomain, setStudioDomain] = useState<JsonDomain>('grammar');
@@ -112,18 +106,12 @@ export function WorkbenchApp() {
     dispatchToast(<Toast><ToastTitle>{message}</ToastTitle></Toast>, { intent });
   }, [dispatchToast]);
 
-  useEffect(() => {
-    setTokenInput(window.localStorage.getItem(TOKEN_STORAGE) ?? '');
-  }, []);
-
   const apiFetch = useCallback(async <T = any>(path: string, init: RequestInit = {}): Promise<T> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(init.headers as Record<string, string> | undefined)
     };
-    const token = typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE) : null;
-    const jwt = typeof window !== 'undefined' ? window.localStorage.getItem('conlang_netlify_jwt') : null;
-    if (token) headers['X-Conlang-Token'] = token;
+    const jwt = await getNetlifyJwt();
     if (jwt) headers['Authorization'] = `Bearer ${jwt}`;
 
     const res = await fetch(path, { ...init, headers });
@@ -132,7 +120,7 @@ export function WorkbenchApp() {
       throw new Error(data.error || `Request failed (${res.status})`);
     }
     return data as T;
-  }, []);
+  }, [getNetlifyJwt]);
 
   const getDomainJson = useCallback((domain: JsonDomain, state?: {
     lexicon?: LexiconRow[];
@@ -192,25 +180,14 @@ export function WorkbenchApp() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [m, s, lex, ort, cyp, gra, cor, chk] = await Promise.all([
-        apiFetch<ApiMeta>('/api/meta'),
-        apiFetch<SeedSyncStatus>('/api/seeds/status'),
-        apiFetch<LexiconRow[]>('/api/lexicon'),
-        apiFetch<OrthoRuleRow[]>('/api/ortho-rules'),
-        apiFetch<CypherRuleRow[]>('/api/cypher-rules'),
-        apiFetch<GrammarSpecData>('/api/grammar'),
-        apiFetch<CorpusRow[]>('/api/corpus'),
-        apiFetch<ConsistencyReport>('/api/check')
-      ]);
-      setMeta(m);
-      setSync(s);
-      setLexicon(lex);
-      setOrthoRules(ort);
-      setCypherRules(cyp);
-      setGrammar(gra);
-      setGrammarJson(JSON.stringify(gra, null, 2));
-      setCorpus(cor);
-      setChecks(chk);
+      const boot = await apiFetch<BootstrapPayload>('/api/bootstrap');
+      setMeta(boot.meta);
+      setLexicon(boot.lexicon);
+      setOrthoRules(boot.orthoRules);
+      setCypherRules(boot.cypherRules);
+      setGrammar(boot.grammar);
+      setGrammarJson(JSON.stringify(boot.grammar, null, 2));
+      setCorpus(boot.corpus);
       setRefreshKey(k => k + 1);
     } catch (err) {
       notify((err as Error).message, 'error');
@@ -219,19 +196,48 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     refreshAll();
-  }, [refreshAll]);
+  }, [refreshAll, netlifyUser?.email]);
 
   useEffect(() => {
     setStudioText(getDomainJson(studioDomain));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studioDomain, refreshKey]);
 
-  const readOnly = Boolean(meta?.readOnly);
+  const clientStore = useMemo(
+    () => createStore({
+      lexicon,
+      orthoRules,
+      cypherRules,
+      grammar,
+      grammarUpdatedAt: null,
+      corpus
+    }),
+    [lexicon, orthoRules, cypherRules, grammar, corpus]
+  );
+
+  const checks = useMemo(
+    () => (tab === 'studio' ? checkLexiconConsistency(clientStore) : null),
+    [tab, clientStore]
+  );
+
+  const readOnly = meta ? Boolean(meta.readOnly) : true;
 
   const openStudioFor = (domain: JsonDomain) => {
     setStudioDomain(domain);
     setStudioText(getDomainJson(domain));
     setTab('studio');
+  };
+
+  const downloadStudioJson = () => {
+    const blob = new Blob([studioText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = DOMAIN_FILENAMES[studioDomain];
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   // Lexicon columns & facets
@@ -481,22 +487,31 @@ export function WorkbenchApp() {
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <Title3 style={{ margin: 0 }}>Conlang Workbench</Title3>
             <Badge appearance="tint" color={meta?.backend === 'mongodb' ? 'brand' : 'informative'}>
-              {meta?.backend === 'mongodb' ? 'MongoDB (Read-Only)' : 'Local SQLite'}
+              {meta?.backend === 'mongodb' ? 'MongoDB' : 'Local Seeds'}
             </Badge>
-            {sync && (
-              <Badge appearance="tint" color={sync.inSync ? 'success' : 'warning'}>
-                {sync.inSync ? 'Baseline in sync' : 'Unsaved baseline changes'}
+            {meta && (
+              <Badge
+                appearance="tint"
+                color={
+                  !readOnly
+                    ? 'success'
+                    : meta.authenticated && !meta.authorized
+                      ? 'danger'
+                      : 'subtle'
+                }
+              >
+                {!readOnly
+                  ? 'Editable'
+                  : meta.authenticated && !meta.authorized
+                    ? 'Unauthorized Account'
+                    : 'Read-Only'}
               </Badge>
             )}
           </div>
-          {sync && !sync.inSync && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-              {Object.entries(sync.domains).map(([k, d]) => !d.inSync && (
-                <Badge key={k} size="small" appearance="outline" color="warning">
-                  {k}: {k === 'grammar' ? 'modified' : `+${d.added} / -${d.removed}`}
-                </Badge>
-              ))}
-            </div>
+          {meta?.syncedAt && (
+            <Text size={100} style={{ opacity: 0.65 }}>
+              Last synced: {new Date(meta.syncedAt).toLocaleString()}
+            </Text>
           )}
         </div>
 
@@ -515,71 +530,14 @@ export function WorkbenchApp() {
               {netlifyUser.email}
             </Button>
           ) : (
-            meta?.netlifyIdentityEnabled && (
-              <Button size="small" icon={<PersonRegular />} onClick={openNetlifyLogin}>
+            (meta?.netlifyIdentityEnabled || netlifyReady) && (
+              <Button size="small" appearance="primary" icon={<PersonRegular />} onClick={openNetlifyLogin}>
                 Sign in
               </Button>
             )
           )}
 
-          {/* Optional CONLANG_TOKEN unlock */}
-          {meta?.authRequired && (
-            <Dialog open={showTokenDialog} onOpenChange={(_, d) => setShowTokenDialog(d.open)}>
-              <DialogTrigger disableButtonEnhancement>
-                <Button size="small" icon={<KeyRegular />} appearance={meta.authenticated ? 'subtle' : 'primary'}>
-                  {meta.authenticated ? 'Token Active' : 'Unlock Writes'}
-                </Button>
-              </DialogTrigger>
-              <DialogSurface>
-                <DialogBody>
-                  <DialogTitle>Enter CONLANG_TOKEN</DialogTitle>
-                  <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <Input type="password" value={tokenInput} onChange={(_, d) => setTokenInput(d.value)} placeholder="Shared write token" />
-                    <Button appearance="primary" onClick={async () => {
-                      window.localStorage.setItem(TOKEN_STORAGE, tokenInput.trim());
-                      setShowTokenDialog(false);
-                      await refreshAll();
-                      notify('Token updated');
-                    }}>Save Token</Button>
-                  </DialogContent>
-                </DialogBody>
-              </DialogSurface>
-            </Dialog>
-          )}
-
           <Button size="small" icon={<ArrowSyncRegular />} onClick={() => refreshAll()}>Refresh</Button>
-          {!readOnly && (
-            <>
-              <Button
-                size="small"
-                icon={<ArrowResetRegular />}
-                onClick={async () => {
-                  if (!confirm('Reset SQLite database to data/seed/*.seed.json? Unpersisted changes will be lost.')) return;
-                  try {
-                    await apiFetch('/api/seeds/reset', { method: 'POST', body: '{}' });
-                    notify('Database reset to seed baseline');
-                    await refreshAll();
-                  } catch (err) { notify((err as Error).message, 'error'); }
-                }}
-              >
-                Reset to Seeds
-              </Button>
-              <Button
-                size="small"
-                appearance="primary"
-                icon={<SaveRegular />}
-                onClick={async () => {
-                  try {
-                    const res = await apiFetch('/api/seeds/persist', { method: 'POST', body: '{}' });
-                    setSync(res.status);
-                    notify(`Persisted baseline to ${res.files.length} seed files`);
-                  } catch (err) { notify((err as Error).message, 'error'); }
-                }}
-              >
-                Persist to Seeds
-              </Button>
-            </>
-          )}
         </div>
       </header>
 
@@ -598,7 +556,7 @@ export function WorkbenchApp() {
 
       <main style={{ maxWidth: 1320, width: '100%', margin: '0 auto', padding: 20, flex: 1 }}>
         {tab === 'translator' && (
-          <LiveTranslatorTab orthoRules={orthoRules} apiFetch={apiFetch} refreshKey={refreshKey} />
+          <LiveTranslatorTab orthoRules={orthoRules} store={clientStore} />
         )}
 
         {tab === 'lexicon' && (
@@ -996,19 +954,24 @@ export function WorkbenchApp() {
                   <Text weight="semibold" size={400} style={{ display: 'block' }}>Monaco JSON Studio (Live Schema + Zod + Regex Checking)</Text>
                   <Text size={200} style={{ opacity: 0.75 }}>Validate and edit any conlang domain directly with real-time inline error markers.</Text>
                 </div>
-                <Dropdown
-                  value={studioDomain}
-                  onOptionSelect={(_, d) => {
-                    const next = (d.optionValue ?? 'grammar') as JsonDomain;
-                    setStudioDomain(next);
-                  }}
-                >
-                  <Option value="grammar">grammar</Option>
-                  <Option value="lexicon">lexicon</Option>
-                  <Option value="orthoRules">orthoRules</Option>
-                  <Option value="cypherRules">cypherRules</Option>
-                  <Option value="corpus">corpus</Option>
-                </Dropdown>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <Dropdown
+                    value={studioDomain}
+                    onOptionSelect={(_, d) => {
+                      const next = (d.optionValue ?? 'grammar') as JsonDomain;
+                      setStudioDomain(next);
+                    }}
+                  >
+                    <Option value="grammar">grammar</Option>
+                    <Option value="lexicon">lexicon</Option>
+                    <Option value="orthoRules">orthoRules</Option>
+                    <Option value="cypherRules">cypherRules</Option>
+                    <Option value="corpus">corpus</Option>
+                  </Dropdown>
+                  <Button size="small" icon={<ArrowDownloadRegular />} onClick={downloadStudioJson}>
+                    Download JSON
+                  </Button>
+                </div>
               </div>
               <JsonMonacoEditor
                 domain={studioDomain}

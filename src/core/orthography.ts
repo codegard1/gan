@@ -1,10 +1,9 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getDatabase } from '../db/client.js';
-import { OrthoRuleSchema, type OrthoRule } from './types.js';
 import type { z } from 'zod';
+import type { ConlangStore, StoredOrthoRule } from './store.js';
+import { OrthoRuleSchema, type OrthoRule } from './types.js';
 
 export type OrthoRuleInput = z.input<typeof OrthoRuleSchema>;
-export type StoredOrthoRule = OrthoRule & { id: number };
+export type { StoredOrthoRule } from './store.js';
 
 export type LexiconConsistencyReport = {
   checkedCount: number;
@@ -12,58 +11,59 @@ export type LexiconConsistencyReport = {
   collisions: { script: string; phonemes: string[] }[];
 };
 
-type Row = { id?: number; phonemic_seq: string; script_seq: string; context_left: string | null; context_right: string | null; priority: number; direction: 'encode' | 'decode' | 'both'; glyph_url: string | null };
-
 export type GlyphSegment = {
   text: string;
   glyphUrl: string | null;
   phonemicSeq: string | null;
 };
 
-export function listOrthoRules(db: DatabaseSync = getDatabase()): StoredOrthoRule[] {
-  const rows = db.prepare('SELECT id, phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url FROM ortho_rules ORDER BY priority, id').all() as (Row & { id: number })[];
-  return rows.map(row => ({
-    id: row.id,
-    phonemicSeq: row.phonemic_seq,
-    scriptSeq: row.script_seq,
-    contextLeft: row.context_left,
-    contextRight: row.context_right,
-    priority: row.priority,
-    direction: row.direction,
-    glyphUrl: row.glyph_url ?? null
-  }));
+export function listOrthoRules(store: ConlangStore): StoredOrthoRule[] {
+  return [...store.orthoRules]
+    .sort((a, b) => a.priority - b.priority || a.id - b.id)
+    .map(rule => ({ ...rule }));
 }
 
-export function createOrthoRule(input: OrthoRuleInput, db: DatabaseSync = getDatabase()): number {
+export function createOrthoRule(input: OrthoRuleInput, store: ConlangStore): number {
   const rule = OrthoRuleSchema.parse(input);
-  const result = db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, rule.glyphUrl ?? null);
-  return Number(result.lastInsertRowid);
+  const id = store.allocateId('orthoRules');
+  store.orthoRules.push({
+    id,
+    phonemicSeq: rule.phonemicSeq,
+    scriptSeq: rule.scriptSeq,
+    contextLeft: rule.contextLeft ?? null,
+    contextRight: rule.contextRight ?? null,
+    priority: rule.priority,
+    direction: rule.direction,
+    glyphUrl: rule.glyphUrl ?? null
+  });
+  return id;
 }
 
-export function updateOrthoRule(id: number, input: OrthoRuleInput, db: DatabaseSync = getDatabase()): boolean {
+export function updateOrthoRule(id: number, input: OrthoRuleInput, store: ConlangStore): boolean {
   const rule = OrthoRuleSchema.parse(input);
-  const result = db.prepare(`UPDATE ortho_rules
-    SET phonemic_seq = ?, script_seq = ?, context_left = ?, context_right = ?, priority = ?, direction = ?, glyph_url = ?
-    WHERE id = ?`)
-    .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, rule.glyphUrl ?? null, id);
-  return Number(result.changes) > 0;
+  const existing = store.orthoRules.find(item => item.id === id);
+  if (!existing) return false;
+  existing.phonemicSeq = rule.phonemicSeq;
+  existing.scriptSeq = rule.scriptSeq;
+  existing.contextLeft = rule.contextLeft ?? null;
+  existing.contextRight = rule.contextRight ?? null;
+  existing.priority = rule.priority;
+  existing.direction = rule.direction;
+  existing.glyphUrl = rule.glyphUrl ?? null;
+  return true;
 }
 
-export function deleteOrthoRule(id: number, db: DatabaseSync = getDatabase()): boolean {
-  const result = db.prepare('DELETE FROM ortho_rules WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+export function deleteOrthoRule(id: number, store: ConlangStore): boolean {
+  const idx = store.orthoRules.findIndex(item => item.id === id);
+  if (idx === -1) return false;
+  store.orthoRules.splice(idx, 1);
+  return true;
 }
 
-function rulesFor(direction: 'encode' | 'decode', db: DatabaseSync): OrthoRule[] {
-  const rows = db.prepare("SELECT phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url FROM ortho_rules WHERE direction IN (?, 'both') ORDER BY priority, id").all(direction) as Row[];
-  return rows.map(row => ({
-    phonemicSeq: row.phonemic_seq, scriptSeq: row.script_seq,
-    contextLeft: row.context_left, contextRight: row.context_right,
-    priority: row.priority, direction: row.direction,
-    glyphUrl: row.glyph_url ?? null
-  })).filter(rule => rule.phonemicSeq.length > 0 && rule.scriptSeq.length > 0);
+function rulesFor(direction: 'encode' | 'decode', store: ConlangStore): OrthoRule[] {
+  return [...store.orthoRules]
+    .filter(rule => (rule.direction === direction || rule.direction === 'both') && rule.phonemicSeq.length > 0 && rule.scriptSeq.length > 0)
+    .sort((a, b) => a.priority - b.priority || a.id - b.id);
 }
 
 export function encodeFast(phonemic: string, rules: OrthoRule[]): string {
@@ -130,8 +130,8 @@ export type OrthoEncodeSpan = {
   rule: OrthoRule | null;
 };
 
-export function traceEncode(phonemic: string, db: DatabaseSync = getDatabase()): { script: string; warnings: string[]; spans: OrthoEncodeSpan[] } {
-  const rules = rulesFor('encode', db);
+export function traceEncode(phonemic: string, store: ConlangStore): { script: string; warnings: string[]; spans: OrthoEncodeSpan[] } {
+  const rules = rulesFor('encode', store);
   let script = '';
   const spans: OrthoEncodeSpan[] = [];
   for (let i = 0; i < phonemic.length;) {
@@ -168,20 +168,20 @@ export function traceEncode(phonemic: string, db: DatabaseSync = getDatabase()):
       i += char.length;
     }
   }
-  const decoded = decode(script, db);
+  const decoded = decode(script, store);
   const warnings = decoded.ambiguous ? ['Ambiguous script: multiple phonemic candidates.'] : [];
   if (!decoded.candidates.includes(phonemic)) warnings.push('The encoded form does not decode to the original phonemic text.');
   return { script, warnings, spans };
 }
 
-export function encode(phonemic: string, db: DatabaseSync = getDatabase()): { script: string; warnings: string[] } {
-  const { script, warnings } = traceEncode(phonemic, db);
+export function encode(phonemic: string, store: ConlangStore): { script: string; warnings: string[] } {
+  const { script, warnings } = traceEncode(phonemic, store);
   return { script, warnings };
 }
 
 type Piece = { text: string; start: number; end: number; rule?: OrthoRule };
-export function decode(script: string, db: DatabaseSync = getDatabase()): { candidates: string[]; ambiguous: boolean } {
-  const rules = rulesFor('decode', db);
+export function decode(script: string, store: ConlangStore): { candidates: string[]; ambiguous: boolean } {
+  const rules = rulesFor('decode', store);
   const paths: Piece[][] = [];
   function visit(index: number, pieces: Piece[]): void {
     if (index === script.length) {
@@ -217,25 +217,20 @@ export function decode(script: string, db: DatabaseSync = getDatabase()): { cand
   return { candidates, ambiguous: candidates.length > 1 };
 }
 
-export function checkRoundTrip(phonemic: string, db: DatabaseSync = getDatabase()): { ok: boolean; script: string; decoded: string[] } {
-  const { script } = encode(phonemic, db);
-  const { candidates } = decode(script, db);
+export function checkRoundTrip(phonemic: string, store: ConlangStore): { ok: boolean; script: string; decoded: string[] } {
+  const { script } = encode(phonemic, store);
+  const { candidates } = decode(script, store);
   return { ok: candidates.length === 1 && candidates[0] === phonemic, script, decoded: candidates };
 }
 
-export function checkLexiconConsistency(db: DatabaseSync = getDatabase()): LexiconConsistencyReport {
-  const rows = db.prepare('SELECT id, gloss, phonemic, script_form FROM lexicon ORDER BY id').all() as {
-    id: number;
-    gloss: string;
-    phonemic: string;
-    script_form: string | null;
-  }[];
+export function checkLexiconConsistency(store: ConlangStore): LexiconConsistencyReport {
+  const rows = [...store.lexicon].sort((a, b) => a.id - b.id);
   const roundTripIssues: LexiconConsistencyReport['roundTripIssues'] = [];
   const forms = new Map<string, Set<string>>();
   for (const row of rows) {
-    const result = checkRoundTrip(row.phonemic, db);
-    const script = row.script_form ?? result.script;
-    const decoded = row.script_form === null ? result.decoded : decode(script, db).candidates;
+    const result = checkRoundTrip(row.phonemic, store);
+    const script = row.scriptForm ?? result.script;
+    const decoded = row.scriptForm === null ? result.decoded : decode(script, store).candidates;
     if (decoded.length !== 1 || decoded[0] !== row.phonemic) {
       roundTripIssues.push({ id: row.id, gloss: row.gloss, phonemic: row.phonemic, script, decoded });
     }
