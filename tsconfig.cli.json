@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "declaration": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/index.ts",
+    "src/cli/**/*.ts",
+    "src/core/**/*.ts",
+    "src/db/**/*.ts",
+    "src/engine/**/*.ts",
+    "src/sync/**/*.ts",
+    "src/auth/**/*.ts",
+    "src/server/**/*.ts",
+    "src/web/**/*.ts"
+  ]
+}

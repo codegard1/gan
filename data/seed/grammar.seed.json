@@ -9,5 +9,24 @@
     "stem",
     "suffix"
   ],
-  "agreementRules": []
+  "agreementRules": [],
+  "modifiers": {
+    "adverbPosition": "after_verb",
+    "adjectivePosition": "after_noun"
+  },
+  "articles": {
+    "definite": "se",
+    "indefinite": null,
+    "position": "before_noun"
+  },
+  "moodCopulas": {
+    "position": "after_subject",
+    "declarative": null,
+    "interrogative": "eb",
+    "subjunctive": "at"
+  },
+  "degree": {
+    "comparativePrefix": "tso-",
+    "superlativePrefix": "tsola-"
+  }
 }

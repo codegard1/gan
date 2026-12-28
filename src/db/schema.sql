@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS ortho_rules (
   context_left TEXT,
   context_right TEXT,
   priority INTEGER NOT NULL DEFAULT 100,
-  direction TEXT NOT NULL DEFAULT 'both'
+  direction TEXT NOT NULL DEFAULT 'both',
+  glyph_url TEXT
 );
 
 CREATE TABLE IF NOT EXISTS corpus (

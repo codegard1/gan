@@ -40,6 +40,7 @@ export type CanonicalOrthoRuleSeed = {
   contextRight?: string;
   priority: number;
   direction: 'encode' | 'decode' | 'both';
+  glyphUrl?: string;
 };
 
 export type CanonicalCypherRuleSeed = {
@@ -122,7 +123,8 @@ function canonicalizeOrthoRules(rules: (OrthoRule | z.input<typeof OrthoRuleSche
       ...(rule.contextLeft ? { contextLeft: rule.contextLeft } : {}),
       ...(rule.contextRight ? { contextRight: rule.contextRight } : {}),
       priority: rule.priority,
-      direction: rule.direction
+      direction: rule.direction,
+      ...(rule.glyphUrl ? { glyphUrl: rule.glyphUrl } : {})
     }))
     .sort((a, b) =>
       a.priority - b.priority ||
@@ -160,7 +162,34 @@ function canonicalizeGrammar(spec: GrammarSpec): GrammarSpec {
     agreementRules: parsed.agreementRules.map(rule => ({
       feature: rule.feature,
       targets: rule.targets
-    }))
+    })),
+    ...(parsed.modifiers ? {
+      modifiers: {
+        adverbPosition: parsed.modifiers.adverbPosition,
+        adjectivePosition: parsed.modifiers.adjectivePosition
+      }
+    } : {}),
+    ...(parsed.articles ? {
+      articles: {
+        definite: parsed.articles.definite,
+        indefinite: parsed.articles.indefinite,
+        position: parsed.articles.position
+      }
+    } : {}),
+    ...(parsed.moodCopulas ? {
+      moodCopulas: {
+        position: parsed.moodCopulas.position,
+        declarative: parsed.moodCopulas.declarative,
+        interrogative: parsed.moodCopulas.interrogative,
+        subjunctive: parsed.moodCopulas.subjunctive
+      }
+    } : {}),
+    ...(parsed.degree ? {
+      degree: {
+        comparativePrefix: parsed.degree.comparativePrefix,
+        superlativePrefix: parsed.degree.superlativePrefix
+      }
+    } : {})
   };
 }
 
@@ -242,75 +271,95 @@ export function seedDatabase(options: { db?: DatabaseSync; seedDir?: string; res
     }
 
     // Seed orthography rules BEFORE corpus so corpus script validation uses the seeded rules.
+    const insertOrthoReset = db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    const insertOrthoAdd = db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction, glyph_url)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+      (SELECT 1 FROM ortho_rules WHERE phonemic_seq = ? AND script_seq = ? AND context_left IS ? AND context_right IS ? AND priority = ? AND direction = ?)`);
     for (const rule of bundle.orthoRules) {
       if (reset) {
-        db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction)
-          VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction);
+        insertOrthoReset.run(rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, rule.glyphUrl ?? null);
       } else {
-        db.prepare(`INSERT INTO ortho_rules (phonemic_seq, script_seq, context_left, context_right, priority, direction)
-          SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
-          (SELECT 1 FROM ortho_rules WHERE phonemic_seq = ? AND script_seq = ? AND context_left IS ? AND context_right IS ? AND priority = ? AND direction = ?)`)
-          .run(
-            rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction,
-            rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction
-          );
+        insertOrthoAdd.run(
+          rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction, rule.glyphUrl ?? null,
+          rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction
+        );
+        if (rule.glyphUrl) {
+          db.prepare(`UPDATE ortho_rules SET glyph_url = ? WHERE phonemic_seq = ? AND script_seq = ? AND context_left IS ? AND context_right IS ? AND priority = ? AND direction = ? AND glyph_url IS NULL`)
+            .run(rule.glyphUrl, rule.phonemicSeq, rule.scriptSeq, rule.contextLeft ?? null, rule.contextRight ?? null, rule.priority, rule.direction);
+        }
       }
     }
 
+    const insertCypherReset = db.prepare(`INSERT INTO cypher_rules (rule_type, pattern, replacement, priority, enabled, notes)
+      VALUES (?, ?, ?, ?, ?, ?)`);
+    const insertCypherAdd = db.prepare(`INSERT INTO cypher_rules (rule_type, pattern, replacement, priority, enabled, notes)
+      SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+      (SELECT 1 FROM cypher_rules WHERE rule_type = ? AND pattern = ? AND replacement = ? AND priority = ? AND enabled = ? AND notes IS ?)`);
     for (const rule of bundle.cypherRules) {
       if (reset) {
-        db.prepare(`INSERT INTO cypher_rules (rule_type, pattern, replacement, priority, enabled, notes)
-          VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled ?? true), rule.notes ?? null);
+        insertCypherReset.run(rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled ?? true), rule.notes ?? null);
       } else {
-        db.prepare(`INSERT INTO cypher_rules (rule_type, pattern, replacement, priority, enabled, notes)
-          SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
-          (SELECT 1 FROM cypher_rules WHERE rule_type = ? AND pattern = ? AND replacement = ? AND priority = ? AND enabled = ? AND notes IS ?)`)
-          .run(
-            rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled ?? true), rule.notes ?? null,
-            rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled ?? true), rule.notes ?? null
-          );
+        insertCypherAdd.run(
+          rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled ?? true), rule.notes ?? null,
+          rule.ruleType, rule.pattern, rule.replacement, rule.priority, Number(rule.enabled ?? true), rule.notes ?? null
+        );
       }
     }
 
+    const insertLexReset = db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, is_override, source, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    const insertLexAddOverride = db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, is_override, source, notes)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+      (SELECT 1 FROM lexicon WHERE gloss = ? AND pos = ? AND is_override = 1)`);
+    const insertLexAddBase = db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, is_override, source, notes)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+      (SELECT 1 FROM lexicon WHERE gloss = ? AND pos = ?)`);
     for (const entry of bundle.lexicon) {
+      const isOverride = entry.isOverride ?? true;
       if (reset) {
-        db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, is_override, source, notes)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .run(
-            entry.gloss,
-            entry.phonemic,
-            entry.scriptForm ?? null,
-            entry.pos,
-            Number(entry.isOverride ?? true),
-            entry.source ?? 'manual',
-            entry.notes ?? null
-          );
+        insertLexReset.run(
+          entry.gloss,
+          entry.phonemic,
+          entry.scriptForm ?? null,
+          entry.pos,
+          Number(isOverride),
+          entry.source ?? 'manual',
+          entry.notes ?? null
+        );
+      } else if (isOverride) {
+        insertLexAddOverride.run(
+          entry.gloss,
+          entry.phonemic,
+          entry.scriptForm ?? null,
+          entry.pos,
+          1,
+          entry.source ?? 'manual',
+          entry.notes ?? null,
+          entry.gloss,
+          entry.pos
+        );
       } else {
-        db.prepare(`INSERT INTO lexicon (gloss, phonemic, script_form, pos, is_override, source, notes)
-          SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
-          (SELECT 1 FROM lexicon WHERE gloss = ? AND pos = ? AND is_override = 1)`)
-          .run(
-            entry.gloss,
-            entry.phonemic,
-            entry.scriptForm ?? null,
-            entry.pos,
-            Number(entry.isOverride ?? true),
-            entry.source ?? 'manual',
-            entry.notes ?? null,
-            entry.gloss,
-            entry.pos
-          );
+        insertLexAddBase.run(
+          entry.gloss,
+          entry.phonemic,
+          entry.scriptForm ?? null,
+          entry.pos,
+          0,
+          entry.source ?? 'cypher',
+          entry.notes ?? null,
+          entry.gloss,
+          entry.pos
+        );
       }
     }
 
+    const findCorpus = db.prepare('SELECT 1 FROM corpus WHERE english = ? AND phonemic IS ? AND raw_script IS ?');
     for (const entry of bundle.corpus) {
       if (reset) {
         addCorpusEntry(entry, db);
       } else {
-        const exists = db.prepare('SELECT 1 FROM corpus WHERE english = ? AND phonemic IS ? AND raw_script IS ?')
-          .get(entry.english, entry.phonemic ?? null, entry.rawScript ?? null);
+        const exists = findCorpus.get(entry.english, entry.phonemic ?? null, entry.rawScript ?? null);
         if (!exists) addCorpusEntry(entry, db);
       }
     }

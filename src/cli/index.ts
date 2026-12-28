@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import { getDatabase } from '../db/client.js';
+import { backfillLexicon } from '../core/backfill.js';
 import { resolveWord } from '../core/lexicon.js';
 import { checkLexiconConsistency, decode, encode } from '../core/orthography.js';
 import { getSeedSyncStatus, persistSeeds, seedDatabase } from '../core/seeds.js';
+import { syncSqliteToMongo } from '../sync/mongo-sync.js';
 import { startWebServer } from '../web/server.js';
 
 const program = new Command().name('conlang');
@@ -23,6 +25,34 @@ program
   });
 
 program
+  .command('backfill')
+  .description('Populate the lexicon with common English words marked "backfilled"')
+  .option('-c, --count <count>', 'Number of common English words to add', '3000')
+  .action((opts: { count: string }) => {
+    const count = Number(opts.count);
+    if (!Number.isInteger(count) || count <= 0) {
+      throw new Error(`Invalid count: ${opts.count}`);
+    }
+    const result = backfillLexicon({ targetCount: count });
+    console.log(`Backfilled ${result.inserted} entries (${result.skippedExisting} existing). Total lexicon: ${result.totalLexicon}.`);
+  });
+
+program
+  .command('sync-mongo')
+  .description('Synchronize the local SQLite database into MongoDB (read-only public replica)')
+  .option('--uri <uri>', 'MongoDB connection URI (defaults to MONGODB_URI env var)')
+  .option('--db <name>', 'MongoDB database name (defaults to MONGODB_DB env var or conlang_workbench)')
+  .option('--dry-run', 'Compute and print diff without modifying MongoDB', false)
+  .action(async (opts: { uri?: string; db?: string; dryRun: boolean }) => {
+    const report = await syncSqliteToMongo({
+      mongoUri: opts.uri,
+      mongoDbName: opts.db,
+      dryRun: opts.dryRun
+    });
+    console.log(JSON.stringify(report, null, 2));
+  });
+
+program
   .command('status')
   .description('Compare the local database against data/seed/*.seed.json')
   .action(() => {
@@ -39,7 +69,7 @@ program
 
 program
   .command('serve')
-  .description('Start the LAN-accessible Conlang Workbench web service')
+  .description('Start the legacy standalone HTTP workbench server')
   .option('--host <host>', 'Host interface to bind', process.env.HOST ?? '0.0.0.0')
   .option('--port <port>', 'Port to listen on', process.env.PORT ?? '3000')
   .option('--token <token>', 'Optional CONLANG_TOKEN required for write operations')
