@@ -1,10 +1,9 @@
-import type { DatabaseSync } from 'node:sqlite';
 import nlp from 'compromise';
-import { getDatabase } from '../db/client.js';
 import { traceCypherForm, type CypherTrace } from '../core/cypher.js';
 import { getGrammarSpec, resolveGrammarConfig, validateSentence, type ResolvedGrammarConfig } from '../core/grammar.js';
-import { findEntry, resolveWord } from '../core/lexicon.js';
+import { findEntry, queryLexiconEntry, resolveWord } from '../core/lexicon.js';
 import { encode, traceEncode, type OrthoEncodeSpan } from '../core/orthography.js';
+import type { ConlangStore } from '../core/store.js';
 import type { ResolvedToken } from '../core/types.js';
 
 export type SentenceMood = 'declarative' | 'interrogative' | 'subjunctive';
@@ -131,20 +130,20 @@ export type LiveTranslationResult = {
   };
 };
 
-export function translateGlossesToConlang(glosses: string[], db: DatabaseSync = getDatabase()): {
+export function translateGlossesToConlang(glosses: string[], store: ConlangStore): {
   phonemic: string; script: string; tokens: ResolvedToken[]; grammarIssues: string[]; orthoWarnings: string[];
 } {
-  const phrase = glosses.length > 1 ? findEntry(glosses.join(' '), undefined, db) : undefined;
-  const tokens = phrase?.isOverride ? [phrase] : glosses.map(gloss => resolveWord(gloss, undefined, db));
+  const phrase = glosses.length > 1 ? findEntry(glosses.join(' '), undefined, store) : undefined;
+  const tokens = phrase?.isOverride ? [phrase] : glosses.map(gloss => resolveWord(gloss, undefined, store));
   const { issues } = validateSentence(tokens);
   const phonemic = tokens.map(token => token.phonemic).join(' ');
   if (tokens.every(token => token.scriptForm === null)) {
-    const result = encode(phonemic, db);
+    const result = encode(phonemic, store);
     return { phonemic, script: result.script, tokens, grammarIssues: issues, orthoWarnings: result.warnings };
   }
   const encoded = tokens.map(token => {
     if (token.scriptForm !== null) return { script: token.scriptForm, warnings: [] as string[] };
-    return encode(token.phonemic, db);
+    return encode(token.phonemic, store);
   });
   return {
     phonemic,
@@ -330,50 +329,26 @@ function normalizePos(pos: string | null | undefined): TokenRole | null {
   return null;
 }
 
-function queryLexicon(gloss: string, db: DatabaseSync): LexLookup | null {
-  const rowExact = db.prepare(`SELECT gloss, phonemic, script_form, pos, source, is_override, notes FROM lexicon
-    WHERE gloss = ? ORDER BY is_override DESC, id ASC LIMIT 1`).get(gloss) as {
-      gloss: string; phonemic: string; script_form: string | null; pos: string; source: string; is_override: number; notes: string | null;
-    } | undefined;
-  if (rowExact) {
-    return {
-      entry: {
-        gloss: rowExact.gloss,
-        phonemic: rowExact.phonemic,
-        scriptForm: rowExact.script_form,
-        pos: rowExact.pos,
-        source: rowExact.source,
-        isOverride: rowExact.is_override === 1,
-        notes: rowExact.notes
-      },
-      matchedGloss: rowExact.gloss
-    };
-  }
-  const lower = gloss.toLowerCase();
-  const rowCI = db.prepare(`SELECT gloss, phonemic, script_form, pos, source, is_override, notes FROM lexicon
-    WHERE LOWER(gloss) = ? ORDER BY is_override DESC, id ASC LIMIT 1`).get(lower) as {
-      gloss: string; phonemic: string; script_form: string | null; pos: string; source: string; is_override: number; notes: string | null;
-    } | undefined;
-  if (rowCI) {
-    return {
-      entry: {
-        gloss: rowCI.gloss,
-        phonemic: rowCI.phonemic,
-        scriptForm: rowCI.script_form,
-        pos: rowCI.pos,
-        source: rowCI.source,
-        isOverride: rowCI.is_override === 1,
-        notes: rowCI.notes
-      },
-      matchedGloss: rowCI.gloss
-    };
-  }
-  return null;
+function queryLexicon(gloss: string, store: ConlangStore): LexLookup | null {
+  const hit = queryLexiconEntry(gloss, store);
+  if (!hit) return null;
+  return {
+    entry: {
+      gloss: hit.entry.gloss,
+      phonemic: hit.entry.phonemic,
+      scriptForm: hit.entry.scriptForm,
+      pos: hit.entry.pos,
+      source: hit.entry.source,
+      isOverride: hit.entry.isOverride,
+      notes: hit.entry.notes
+    },
+    matchedGloss: hit.matchedGloss
+  };
 }
 
-function findLexiconWithLemma(raw: string, db: DatabaseSync): LexLookup | null {
+function findLexiconWithLemma(raw: string, store: ConlangStore): LexLookup | null {
   const lower = raw.toLowerCase();
-  const direct = queryLexicon(raw, db);
+  const direct = queryLexicon(raw, store);
   // If direct hit is an authored manual override, always return it immediately
   if (direct && direct.entry.isOverride && direct.entry.notes !== 'backfilled') {
     return direct;
@@ -400,7 +375,7 @@ function findLexiconWithLemma(raw: string, db: DatabaseSync): LexLookup | null {
   }
 
   for (const cand of new Set(candidates)) {
-    const hit = queryLexicon(cand, db);
+    const hit = queryLexicon(cand, store);
     if (hit && hit.entry.isOverride && hit.entry.notes !== 'backfilled') {
       return { ...hit, viaLemma: cand };
     }
@@ -409,7 +384,7 @@ function findLexiconWithLemma(raw: string, db: DatabaseSync): LexLookup | null {
   return direct;
 }
 
-function findManualVerbStem(ingWord: string, db: DatabaseSync): { lemma: string; entry: ResolvedToken } | null {
+function findManualVerbStem(ingWord: string, store: ConlangStore): { lemma: string; entry: ResolvedToken } | null {
   const lower = ingWord.toLowerCase();
   if (!lower.endsWith('ing') || lower.length <= 4) return null;
   const stem = lower.slice(0, -3);
@@ -418,7 +393,7 @@ function findManualVerbStem(ingWord: string, db: DatabaseSync): { lemma: string;
     cands.push(stem.slice(0, -1));
   }
   for (const c of cands) {
-    const hit = queryLexicon(c, db);
+    const hit = queryLexicon(c, store);
     if (hit && hit.entry.isOverride && hit.entry.notes !== 'backfilled' && normalizePos(hit.entry.pos) === 'verb') {
       return { lemma: c, entry: hit.entry };
     }
@@ -426,10 +401,11 @@ function findManualVerbStem(ingWord: string, db: DatabaseSync): { lemma: string;
   return null;
 }
 
-function getActiveSuffixReplacement(pattern: string, db: DatabaseSync): string | null {
-  const row = db.prepare("SELECT replacement FROM cypher_rules WHERE enabled = 1 AND rule_type = 'suffix' AND pattern = ? ORDER BY priority, id LIMIT 1")
-    .get(pattern) as { replacement: string } | undefined;
-  return row ? row.replacement : null;
+function getActiveSuffixReplacement(pattern: string, store: ConlangStore): string | null {
+  const rule = [...store.cypherRules]
+    .filter(r => r.enabled && r.ruleType === 'suffix' && r.pattern === pattern)
+    .sort((a, b) => a.priority - b.priority || a.id - b.id)[0];
+  return rule ? rule.replacement : null;
 }
 
 function guessPosHeuristic(word: string, nlpTags: Set<string>): TokenRole {
@@ -711,9 +687,9 @@ function reorderSingleClause(
 export function translateSentence(
   input: string,
   options: { mood?: MoodOption } = {},
-  db: DatabaseSync = getDatabase()
+  store: ConlangStore
 ): LiveTranslationResult {
-  const grammar = resolveGrammarConfig(getGrammarSpec(db));
+  const grammar = resolveGrammarConfig(getGrammarSpec(store));
   const { body, punctuation } = splitTrailingPunctuation(input);
 
   // Tokenize stripping stray inline punctuation (commas, quotes, semicolons)
@@ -755,7 +731,7 @@ export function translateSentence(
     const normalized = raw.toLowerCase();
     const id = `t${idx + 1}`;
     const nlpTags = nlpTermsFlat[idx] ?? new Set<string>();
-    const hit = findLexiconWithLemma(raw, db);
+    const hit = findLexiconWithLemma(raw, store);
     const lexIsManual = Boolean(hit && hit.entry.isOverride && hit.entry.notes !== 'backfilled');
     const lexPos = normalizePos(hit?.entry.pos);
 
@@ -902,8 +878,8 @@ export function translateSentence(
 
     // Progressive "be + V-ing" (e.g. "am walking" → "walking")
     if (BE_FORMS.has(tok.normalized) && next && next.normalized.endsWith('ing') && next.normalized.length > 4) {
-      const manualStem = findManualVerbStem(next.normalized, db);
-      const ingSuffix = getActiveSuffixReplacement('ing', db);
+      const manualStem = findManualVerbStem(next.normalized, store);
+      const ingSuffix = getActiveSuffixReplacement('ing', store);
       events.push({
         rule: 'progressive_aspect',
         description: `Stripped progressive auxiliary "${tok.raw}" before participle "${next.raw}"`,
@@ -941,8 +917,8 @@ export function translateSentence(
 
     // Standalone V-ing matching a manual verb stem + active -ing suffix rule
     if (tok.normalized.endsWith('ing') && tok.normalized.length > 4 && !tok.lexiconIsOverride) {
-      const manualStem = findManualVerbStem(tok.normalized, db);
-      const ingSuffix = getActiveSuffixReplacement('ing', db);
+      const manualStem = findManualVerbStem(tok.normalized, store);
+      const ingSuffix = getActiveSuffixReplacement('ing', store);
       if (manualStem && ingSuffix) {
         events.push({
           rule: 'pattern_suffix_ing',
@@ -1106,7 +1082,7 @@ export function translateSentence(
       };
     }
 
-    const hit = queryLexicon(tok.lookupGloss, db);
+    const hit = queryLexicon(tok.lookupGloss, store);
     const isManual = Boolean(hit && hit.entry.isOverride && hit.entry.notes !== 'backfilled');
     if (hit && isManual) {
       const fullPhonemic = `${prefix ?? ''}${hit.entry.phonemic}${suffix ?? ''}`;
@@ -1131,7 +1107,7 @@ export function translateSentence(
     }
 
     const isBackfilled = Boolean(hit && (hit.entry.notes === 'backfilled' || !hit.entry.isOverride));
-    const trace = traceCypherForm(tok.normalized, tok.pos, db);
+    const trace = traceCypherForm(tok.normalized, tok.pos, store);
     const fullPhonemic = `${prefix ?? ''}${trace.output}`;
     const hasAffixOrRegex = trace.tiers.some(tier =>
       tier.spans.some(s => s.rule && (s.rule.ruleType === 'prefix' || s.rule.ruleType === 'suffix')) ||
@@ -1224,7 +1200,7 @@ export function translateSentence(
         }]
       };
     }
-    const enc = traceEncode(tok.phonemic, db);
+    const enc = traceEncode(tok.phonemic, store);
     return {
       tokenId: tok.tokenId,
       role: tok.role,
@@ -1243,7 +1219,7 @@ export function translateSentence(
     : '';
   const interlinearGloss = layer4Tokens.map(t => t.displayGloss).join(' ');
 
-  const wholeScriptTrace = traceEncode(joinedPhonemic, db);
+  const wholeScriptTrace = traceEncode(joinedPhonemic, store);
   const allScript = layer5Tokens.every(t => t.scriptFormOverride === null)
     ? wholeScriptTrace.script
     : layer5Tokens.map(t => t.script).join(' ') + punctuation;

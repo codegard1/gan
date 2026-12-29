@@ -1,31 +1,13 @@
 export type ApiMeta = {
   name: string;
-  backend: 'sqlite' | 'mongodb';
+  backend: 'mongodb' | 'seed';
   readOnly: boolean;
   syncedAt: string | null;
   netlifyIdentityEnabled: boolean;
   authRequired: boolean;
   authenticated: boolean;
-  user: { email: string; roles: string[]; provider: 'netlify-identity' | 'token' } | null;
-};
-
-export type DomainSyncStatus = {
-  dbCount: number;
-  seedCount: number;
-  added: number;
-  removed: number;
-  inSync: boolean;
-};
-
-export type SeedSyncStatus = {
-  inSync: boolean;
-  domains: {
-    lexicon: DomainSyncStatus;
-    orthoRules: DomainSyncStatus;
-    cypherRules: DomainSyncStatus;
-    grammar: DomainSyncStatus;
-    corpus: DomainSyncStatus;
-  };
+  authorized: boolean;
+  user: { email: string; roles: string[]; provider: 'netlify-identity' } | null;
 };
 
 export type LexiconRow = {
@@ -97,6 +79,15 @@ export type CorpusRow = {
   needsReview: boolean;
   reviewReason: string | null;
   createdAt: string;
+};
+
+export type BootstrapPayload = {
+  meta: ApiMeta;
+  lexicon: LexiconRow[];
+  orthoRules: OrthoRuleRow[];
+  cypherRules: CypherRuleRow[];
+  grammar: GrammarSpecData;
+  corpus: CorpusRow[];
 };
 
 export type ConsistencyReport = {

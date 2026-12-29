@@ -1,15 +1,16 @@
-import { timingSafeEqual } from 'node:crypto';
+import type { BackendKind } from '../db/repository.js';
 
 export type AuthUser = {
   email: string;
   roles: string[];
-  provider: 'netlify-identity' | 'token';
+  provider: 'netlify-identity';
 };
 
 export type AuthEvaluation = {
   netlifyIdentityEnabled: boolean;
   authRequired: boolean;
   authenticated: boolean;
+  authorized: boolean;
   user: AuthUser | null;
 };
 
@@ -26,37 +27,56 @@ export function getNetlifySiteUrl(): string {
     process.env.NETLIFY_SITE_URL ??
     process.env.NEXT_PUBLIC_NETLIFY_SITE_URL ??
     process.env.URL ??
+    process.env.DEPLOY_PRIME_URL ??
     ''
   ).trim().replace(/\/+$/, '');
 }
 
-export function isNetlifyIdentityEnabled(): boolean {
-  if (process.env.NEXT_PUBLIC_NETLIFY_IDENTITY_ENABLED === 'true') return true;
-  if (process.env.NETLIFY_IDENTITY_ENABLED === 'true') return true;
-  return Boolean(process.env.NETLIFY && getNetlifySiteUrl());
+export function isNetlifyIdentityEnabled(siteUrl = getNetlifySiteUrl()): boolean {
+  const flag = (
+    process.env.NEXT_PUBLIC_NETLIFY_IDENTITY_ENABLED ??
+    process.env.NETLIFY_IDENTITY_ENABLED ??
+    ''
+  ).trim().toLowerCase();
+  if (flag === 'false') return false;
+  if (flag === 'true') return true;
+  return Boolean(siteUrl);
 }
 
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
-
-export function extractCredentials(headers: {
-  get(name: string): string | null;
-}): { customToken: string | null; bearerToken: string | null } {
-  const custom = headers.get('x-conlang-token');
-  const auth = headers.get('authorization');
-  let bearer: string | null = null;
-  if (auth && auth.toLowerCase().startsWith('bearer ')) {
-    const val = auth.slice(7).trim();
-    bearer = val.length > 0 ? val : null;
+function parseAllowedEmails(override?: string[]): Set<string> {
+  const list = override ?? (process.env.NETLIFY_ALLOWED_EMAILS ?? '').split(',');
+  const out = new Set<string>();
+  for (const item of list) {
+    const trimmed = item.trim().toLowerCase();
+    if (trimmed) out.add(trimmed);
   }
-  return {
-    customToken: custom && custom.trim().length > 0 ? custom.trim() : null,
-    bearerToken: bearer
-  };
+  return out;
+}
+
+function parseRequiredRole(override?: string): string {
+  return (override ?? process.env.NETLIFY_REQUIRED_ROLE ?? '').trim().toLowerCase();
+}
+
+export function isUserAuthorized(
+  user: AuthUser,
+  options: { allowedEmails?: string[]; requiredRole?: string } = {}
+): boolean {
+  const allowedEmails = parseAllowedEmails(options.allowedEmails);
+  if (allowedEmails.size > 0 && !allowedEmails.has(user.email.toLowerCase())) {
+    return false;
+  }
+  const requiredRole = parseRequiredRole(options.requiredRole);
+  if (requiredRole && !user.roles.some(r => r.toLowerCase() === requiredRole)) {
+    return false;
+  }
+  return true;
+}
+
+export function extractBearerToken(headers: { get(name: string): string | null }): string | null {
+  const auth = headers.get('authorization');
+  if (!auth || !auth.toLowerCase().startsWith('bearer ')) return null;
+  const val = auth.slice(7).trim();
+  return val.length > 0 ? val : null;
 }
 
 export type VerifyNetlifyJwt = (jwt: string, siteUrl: string) => Promise<AuthUser | null>;
@@ -91,39 +111,32 @@ const defaultVerifyNetlifyJwt: VerifyNetlifyJwt = async (jwt: string, siteUrl: s
 export async function evaluateAuth(
   headers: { get(name: string): string | null },
   options: {
-    configuredToken?: string;
+    backend?: BackendKind;
+    authRequired?: boolean;
     netlifySiteUrl?: string;
     netlifyIdentityEnabled?: boolean;
+    allowedEmails?: string[];
+    requiredRole?: string;
     verifyJwt?: VerifyNetlifyJwt;
   } = {}
 ): Promise<AuthEvaluation> {
-  const configuredToken = (options.configuredToken ?? process.env.CONLANG_TOKEN ?? '').trim();
   const siteUrl = (options.netlifySiteUrl ?? getNetlifySiteUrl()).trim().replace(/\/+$/, '');
-  const netlifyIdentityEnabled = options.netlifyIdentityEnabled ?? (Boolean(siteUrl) && isNetlifyIdentityEnabled());
-  const authRequired = configuredToken.length > 0;
-  const { customToken, bearerToken } = extractCredentials(headers);
+  const netlifyIdentityEnabled = options.netlifyIdentityEnabled ?? isNetlifyIdentityEnabled(siteUrl);
+  const authRequired = options.authRequired ?? (options.backend === 'mongodb' || netlifyIdentityEnabled);
+  const bearerToken = extractBearerToken(headers);
 
-  // Check shared CONLANG_TOKEN first
-  if (configuredToken.length > 0) {
-    if ((customToken && safeEqual(configuredToken, customToken)) || (bearerToken && safeEqual(configuredToken, bearerToken))) {
-      return {
-        netlifyIdentityEnabled,
-        authRequired,
-        authenticated: true,
-        user: { email: 'token-admin', roles: ['admin'], provider: 'token' }
-      };
-    }
-  }
-
-  // Check Netlify Identity JWT if bearer token present and siteUrl configured
-  if (bearerToken && siteUrl) {
+  if (bearerToken && (siteUrl || options.verifyJwt)) {
     const verify = options.verifyJwt ?? defaultVerifyNetlifyJwt;
-    const netlifyUser = await verify(bearerToken, siteUrl);
+    const netlifyUser = await verify(bearerToken, siteUrl || 'https://netlify.local');
     if (netlifyUser) {
       return {
         netlifyIdentityEnabled: true,
         authRequired,
         authenticated: true,
+        authorized: isUserAuthorized(netlifyUser, {
+          allowedEmails: options.allowedEmails,
+          requiredRole: options.requiredRole
+        }),
         user: netlifyUser
       };
     }
@@ -132,7 +145,8 @@ export async function evaluateAuth(
   return {
     netlifyIdentityEnabled,
     authRequired,
-    authenticated: !authRequired,
+    authenticated: false,
+    authorized: !authRequired,
     user: null
   };
 }

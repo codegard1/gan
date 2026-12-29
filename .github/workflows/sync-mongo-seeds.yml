@@ -1,0 +1,81 @@
+name: Sync MongoDB and Seed JSON
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: Sync direction
+        required: true
+        default: export
+        type: choice
+        options:
+          - export
+          - import
+      dry_run:
+        description: Preview diff only without modifying data
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      MONGODB_URI: ${{ secrets.MONGODB_URI }}
+      MONGODB_DB: ${{ vars.MONGODB_DB || 'conlang_workbench' }}
+      DIRECTION: ${{ github.event.inputs.direction || 'export' }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Skip if MONGODB_URI secret is not configured
+        id: check
+        run: |
+          if [ -z "$MONGODB_URI" ]; then
+            echo "::notice::MONGODB_URI secret is not configured; skipping sync."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.configured == 'true'
+        run: npm ci
+
+      - name: Run sync (${{ github.event.inputs.direction || 'export' }})
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          EXTRA=""
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA="-- --dry-run"
+          fi
+          if [ "$DIRECTION" = "import" ]; then
+            npm run mongo:import $EXTRA
+          else
+            npm run mongo:export $EXTRA
+          fi
+
+      - name: Commit updated seed files
+        if: steps.check.outputs.configured == 'true' && env.DIRECTION == 'export' && env.DRY_RUN != 'true'
+        run: |
+          if [ -n "$(git status --porcelain data/seed)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/seed/*.seed.json
+            git commit -m "chore(seeds): sync MongoDB snapshot to data/seed"
+            git push
+          else
+            echo "No seed changes detected."
+          fi

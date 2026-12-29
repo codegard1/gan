@@ -1,140 +1,118 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Server } from 'node:http';
-import type { DatabaseSync } from 'node:sqlite';
-import { openDatabase } from '../src/db/client.js';
-import { seedDatabase } from '../src/core/seeds.js';
-import { deleteLexiconEntry } from '../src/core/lexicon.js';
-import type { MongoSnapshot, MongoStoreDriver, MongoSyncMetaDoc } from '../src/db/mongo.js';
-import { syncSqliteToMongo } from '../src/sync/mongo-sync.js';
-import { evaluateAuth } from '../src/auth/netlify.js';
-import { createWebServer } from '../src/web/server.js';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { InMemoryMongoDriver } from '../src/db/mongo.js';
+import { exportMongoToSeeds, importSeedsToMongo } from '../src/sync/mongo-sync.js';
 
-class InMemoryMongoDriver implements MongoStoreDriver {
-  collections = new Map<string, any[]>();
-  meta: MongoSyncMetaDoc | null = null;
-
-  async readSyncTimestamp(): Promise<string | null> {
-    return this.meta?.syncedAt ?? null;
-  }
-
-  async readSnapshot(): Promise<MongoSnapshot> {
-    return {
-      lexicon: [...(this.collections.get('lexicon') ?? [])],
-      orthoRules: [...(this.collections.get('ortho_rules') ?? [])],
-      cypherRules: [...(this.collections.get('cypher_rules') ?? [])],
-      grammar: (this.collections.get('grammar_spec') ?? [])[0] ?? null,
-      corpus: [...(this.collections.get('corpus') ?? [])],
-      meta: this.meta
-    };
-  }
-
-  async replaceCollection<T extends { _id: number | string }>(name: string, docs: T[]) {
-    const prev = this.collections.get(name) ?? [];
-    const nextIds = new Set(docs.map(d => String(d._id)));
-    const removed = prev.filter(p => !nextIds.has(String(p._id))).length;
-    this.collections.set(name, docs.map(d => structuredClone(d)));
-    return { upserted: docs.length, removed };
-  }
-
-  async writeMeta(meta: MongoSyncMetaDoc): Promise<void> {
-    this.meta = structuredClone(meta);
-  }
-
-  async close(): Promise<void> {}
+function writeTempSeeds(dir: string): void {
+  writeFileSync(
+    join(dir, 'lexicon.seed.json'),
+    JSON.stringify([
+      { gloss: 'ball', phonemic: 'kerr', pos: 'noun' },
+      { gloss: 'dog', phonemic: 'doga', pos: 'noun' },
+      { gloss: 'sun', phonemic: 'znu', pos: 'noun' }
+    ], null, 2) + '\n'
+  );
+  writeFileSync(
+    join(dir, 'ortho_rules.seed.json'),
+    JSON.stringify([
+      { phonemicSeq: 'a', scriptSeq: 'α', priority: 100, direction: 'both' }
+    ], null, 2) + '\n'
+  );
+  writeFileSync(
+    join(dir, 'cypher_rules.seed.json'),
+    JSON.stringify([
+      { ruleType: 'char_map', pattern: 'a', replacement: 'o', priority: 10 }
+    ], null, 2) + '\n'
+  );
+  writeFileSync(
+    join(dir, 'grammar.seed.json'),
+    JSON.stringify({ wordOrder: ['verb', 'subject', 'object'], affixSlots: ['prefix', 'stem', 'suffix'], agreementRules: [] }, null, 2) + '\n'
+  );
+  writeFileSync(
+    join(dir, 'corpus.seed.json'),
+    JSON.stringify([
+      { english: 'The dog', phonemic: 'doga', interlinearGloss: 'dog' }
+    ], null, 2) + '\n'
+  );
 }
 
-async function listen(server: Server): Promise<string> {
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
-  return `http://127.0.0.1:${addr.port}`;
-}
-
-describe('MongoDB sync, read-only public mode, and Netlify Identity auth', () => {
-  let db: DatabaseSync;
+describe('bidirectional MongoDB <-> seed JSON sync', () => {
   let driver: InMemoryMongoDriver;
-  let server: Server | undefined;
+  let seedDir: string;
 
   beforeEach(() => {
-    db = openDatabase(':memory:');
-    seedDatabase({ db, reset: true });
     driver = new InMemoryMongoDriver();
+    seedDir = mkdtempSync(join(tmpdir(), 'conlang-mongo-sync-'));
+    writeTempSeeds(seedDir);
   });
 
-  afterEach(async () => {
-    if (server) {
-      await new Promise<void>(resolve => server!.close(() => resolve()));
-      server = undefined;
-    }
-    db.close();
+  afterEach(() => {
+    rmSync(seedDir, { recursive: true, force: true });
   });
 
-  it('syncs SQLite -> MongoDB with dry-run support and prunes removed rows', async () => {
-    const initialCount = Number(
-      (db.prepare('SELECT COUNT(*) AS count FROM lexicon').get() as { count: number }).count
-    );
-    const dry = await syncSqliteToMongo({ db, mongoDbName: 'test_db', dryRun: true, driver });
+  it('imports seed JSON into MongoDB with dry-run support and prunes removed rows', async () => {
+    const dry = await importSeedsToMongo({ seedDir, mongoDbName: 'test_db', dryRun: true, driver });
+    expect(dry.direction).toBe('import');
     expect(dry.dryRun).toBe(true);
-    expect(dry.domains.lexicon.added).toBe(initialCount);
+    expect(dry.domains.lexicon.added).toBe(3);
     expect(await driver.readSyncTimestamp()).toBeNull();
 
-    const real = await syncSqliteToMongo({ db, mongoDbName: 'test_db', dryRun: false, driver });
-    expect(real.domains.lexicon.sqliteCount).toBe(initialCount);
+    const imported = await importSeedsToMongo({ seedDir, mongoDbName: 'test_db', dryRun: false, driver });
+    expect(imported.domains.lexicon.sourceCount).toBe(3);
     expect(await driver.readSyncTimestamp()).toBeTruthy();
 
-    // Remove one lexicon row locally and verify sync prunes it in Mongo
-    const dog = db.prepare("SELECT id FROM lexicon WHERE gloss = 'dog'").get() as { id: number };
-    deleteLexiconEntry(dog.id, db);
-    const prune = await syncSqliteToMongo({ db, mongoDbName: 'test_db', dryRun: false, driver });
+    // Remove one lexicon entry from local seeds and verify import prunes it in MongoDB
+    writeFileSync(
+      join(seedDir, 'lexicon.seed.json'),
+      JSON.stringify([
+        { gloss: 'ball', phonemic: 'kerr', pos: 'noun' },
+        { gloss: 'sun', phonemic: 'znu', pos: 'noun' }
+      ], null, 2) + '\n'
+    );
+    const prune = await importSeedsToMongo({ seedDir, mongoDbName: 'test_db', dryRun: false, driver });
     expect(prune.domains.lexicon.removed).toBe(1);
-    expect((await driver.readSnapshot()).lexicon).toHaveLength(initialCount - 1);
+    expect((await driver.readSnapshot()).lexicon).toHaveLength(2);
   });
 
-  it('serves reads & live translation from MongoDB in read-only mode and blocks mutations with 403', async () => {
-    await syncSqliteToMongo({ db, mongoDbName: 'test_db', dryRun: false, driver });
+  it('exports MongoDB snapshot back to canonical seed JSON with dry-run diff detection', async () => {
+    await importSeedsToMongo({ seedDir, mongoDbName: 'test_db', dryRun: false, driver });
 
-    server = createWebServer({ backend: 'mongodb', mongoDriver: driver, readOnly: true });
-    const base = await listen(server);
-
-    const meta = await (await fetch(`${base}/api/meta`)).json();
-    expect(meta.backend).toBe('mongodb');
-    expect(meta.readOnly).toBe(true);
-
-    const live = await (await fetch(`${base}/api/translate/live`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: 'Do you want the red ball?', mood: 'auto' })
-    })).json();
-    expect(live.surface).toBe('Mot ae eb se kerr rab?');
-
-    const writeAttempt = await fetch(`${base}/api/lexicon`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gloss: 'sky', phonemic: 'kela', pos: 'noun' })
+    // Direct MongoDB mutation simulating a web edit
+    await driver.upsertDoc('lexicon', {
+      _id: 99,
+      gloss: 'sky',
+      phonemic: 'kela',
+      scriptForm: null,
+      pos: 'noun',
+      isOverride: true,
+      source: 'manual',
+      notes: 'added online',
+      updatedAt: new Date().toISOString()
     });
-    expect(writeAttempt.status).toBe(403);
-  });
 
-  it('verifies Netlify Identity JWTs cleanly', async () => {
-    const headers = new Headers({ Authorization: 'Bearer fake-netlify-jwt' });
-    const auth = await evaluateAuth(headers, {
-      configuredToken: 'admin-secret',
-      netlifySiteUrl: 'https://gan.netlify.app',
-      verifyJwt: async (jwt, siteUrl) => {
-        if (jwt === 'fake-netlify-jwt' && siteUrl === 'https://gan.netlify.app') {
-          return { email: 'chris@example.com', roles: ['editor'], provider: 'netlify-identity' };
-        }
-        return null;
-      }
-    });
-    expect(auth.authenticated).toBe(true);
-    expect(auth.user).toEqual({
-      email: 'chris@example.com',
-      roles: ['editor'],
-      provider: 'netlify-identity'
-    });
+    const dryExport = await exportMongoToSeeds({ seedDir, mongoDbName: 'test_db', dryRun: true, driver });
+    expect(dryExport.direction).toBe('export');
+    expect(dryExport.dryRun).toBe(true);
+    expect(dryExport.domains.lexicon.added).toBe(1);
+    expect(readFileSync(join(seedDir, 'lexicon.seed.json'), 'utf8')).not.toContain('sky');
+
+    const exportDir = mkdtempSync(join(tmpdir(), 'conlang-mongo-export-'));
+    try {
+      const realExport = await exportMongoToSeeds({ seedDir: exportDir, mongoDbName: 'test_db', dryRun: false, driver });
+      expect(realExport.domains.lexicon.sourceCount).toBe(4);
+      const exportedLex = JSON.parse(readFileSync(join(exportDir, 'lexicon.seed.json'), 'utf8'));
+      expect(exportedLex.map((e: any) => e.gloss)).toEqual(['ball', 'dog', 'sky', 'sun']);
+      expect(exportedLex.every((e: any) => !('id' in e) && !('_id' in e) && !('updatedAt' in e))).toBe(true);
+
+      // Re-running dry export against same dir shows zero drift
+      const clean = await exportMongoToSeeds({ seedDir: exportDir, mongoDbName: 'test_db', dryRun: true, driver });
+      expect(clean.domains.lexicon.added).toBe(0);
+      expect(clean.domains.lexicon.removed).toBe(0);
+      expect(clean.domains.grammar.changed).toBe(false);
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true });
+    }
   });
 });

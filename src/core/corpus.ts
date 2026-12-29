@@ -1,36 +1,15 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getDatabase } from '../db/client.js';
-import { CorpusEntrySchema, type CorpusEntry, type ResolvedToken } from './types.js';
 import { decode } from './orthography.js';
+import type { ConlangStore, StoredCorpusEntry } from './store.js';
+import { CorpusEntrySchema, type CorpusEntry, type ResolvedToken } from './types.js';
 
-export type StoredCorpusEntry = {
-  id: number;
+export type { StoredCorpusEntry } from './store.js';
+
+export function evaluateCorpusEntry(input: CorpusEntry, store: ConlangStore): {
   english: string;
   phonemic: string | null;
   rawScript: string | null;
   interlinearGloss: string | null;
   needsReview: boolean;
-  reviewReason: string | null;
-  createdAt: string;
-};
-
-type CorpusRow = {
-  id: number;
-  english: string;
-  phonemic: string | null;
-  raw_script: string | null;
-  interlinear_gloss: string | null;
-  needs_review: number;
-  review_reason: string | null;
-  created_at: string;
-};
-
-function evaluateCorpusEntry(input: CorpusEntry, db: DatabaseSync): {
-  english: string;
-  phonemic: string | null;
-  rawScript: string | null;
-  interlinearGloss: string | null;
-  needsReview: number;
   reviewReason: string | null;
 } {
   const entry = CorpusEntrySchema.parse(input);
@@ -42,7 +21,7 @@ function evaluateCorpusEntry(input: CorpusEntry, db: DatabaseSync): {
     }
   }
   if (entry.rawScript != null) {
-    const decoded = decode(entry.rawScript, db);
+    const decoded = decode(entry.rawScript, store);
     if (decoded.ambiguous && !issues.includes('Ambiguous orthography')) {
       issues.push('Ambiguous orthography');
     }
@@ -55,7 +34,7 @@ function evaluateCorpusEntry(input: CorpusEntry, db: DatabaseSync): {
     phonemic: entry.phonemic ?? null,
     rawScript: entry.rawScript ?? null,
     interlinearGloss: entry.interlinearGloss ?? null,
-    needsReview: Number(entry.needsReview || issues.length > 0),
+    needsReview: Boolean(entry.needsReview || issues.length > 0),
     reviewReason: issues.join('; ') || null
   };
 }
@@ -64,53 +43,44 @@ export function glossTokens(tokens: ResolvedToken[]): string {
   return tokens.map(token => token.gloss).join(' ');
 }
 
-export function listCorpusEntries(db: DatabaseSync = getDatabase()): StoredCorpusEntry[] {
-  const rows = db.prepare(`SELECT id, english, phonemic, raw_script, interlinear_gloss, needs_review, review_reason, created_at
-    FROM corpus ORDER BY id ASC`).all() as CorpusRow[];
-  return rows.map(row => ({
-    id: row.id,
-    english: row.english,
-    phonemic: row.phonemic,
-    rawScript: row.raw_script,
-    interlinearGloss: row.interlinear_gloss,
-    needsReview: row.needs_review === 1,
-    reviewReason: row.review_reason,
-    createdAt: row.created_at
-  }));
+export function listCorpusEntries(store: ConlangStore): StoredCorpusEntry[] {
+  return [...store.corpus]
+    .sort((a, b) => a.id - b.id)
+    .map(entry => ({ ...entry }));
 }
 
-export function addCorpusEntry(input: CorpusEntry, db: DatabaseSync = getDatabase()): number {
-  const evaluated = evaluateCorpusEntry(input, db);
-  const result = db.prepare(`INSERT INTO corpus
-    (english, phonemic, raw_script, interlinear_gloss, needs_review, review_reason)
-    VALUES (?, ?, ?, ?, ?, ?)`).run(
-    evaluated.english,
-    evaluated.phonemic,
-    evaluated.rawScript,
-    evaluated.interlinearGloss,
-    evaluated.needsReview,
-    evaluated.reviewReason
-  );
-  return Number(result.lastInsertRowid);
+export function addCorpusEntry(input: CorpusEntry, store: ConlangStore): number {
+  const evaluated = evaluateCorpusEntry(input, store);
+  const id = store.allocateId('corpus');
+  store.corpus.push({
+    id,
+    english: evaluated.english,
+    phonemic: evaluated.phonemic,
+    rawScript: evaluated.rawScript,
+    interlinearGloss: evaluated.interlinearGloss,
+    needsReview: evaluated.needsReview,
+    reviewReason: evaluated.reviewReason,
+    createdAt: new Date().toISOString()
+  });
+  return id;
 }
 
-export function updateCorpusEntry(id: number, input: CorpusEntry, db: DatabaseSync = getDatabase()): boolean {
-  const evaluated = evaluateCorpusEntry(input, db);
-  const result = db.prepare(`UPDATE corpus
-    SET english = ?, phonemic = ?, raw_script = ?, interlinear_gloss = ?, needs_review = ?, review_reason = ?
-    WHERE id = ?`).run(
-    evaluated.english,
-    evaluated.phonemic,
-    evaluated.rawScript,
-    evaluated.interlinearGloss,
-    evaluated.needsReview,
-    evaluated.reviewReason,
-    id
-  );
-  return Number(result.changes) > 0;
+export function updateCorpusEntry(id: number, input: CorpusEntry, store: ConlangStore): boolean {
+  const evaluated = evaluateCorpusEntry(input, store);
+  const existing = store.corpus.find(item => item.id === id);
+  if (!existing) return false;
+  existing.english = evaluated.english;
+  existing.phonemic = evaluated.phonemic;
+  existing.rawScript = evaluated.rawScript;
+  existing.interlinearGloss = evaluated.interlinearGloss;
+  existing.needsReview = evaluated.needsReview;
+  existing.reviewReason = evaluated.reviewReason;
+  return true;
 }
 
-export function deleteCorpusEntry(id: number, db: DatabaseSync = getDatabase()): boolean {
-  const result = db.prepare('DELETE FROM corpus WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+export function deleteCorpusEntry(id: number, store: ConlangStore): boolean {
+  const idx = store.corpus.findIndex(item => item.id === id);
+  if (idx === -1) return false;
+  store.corpus.splice(idx, 1);
+  return true;
 }

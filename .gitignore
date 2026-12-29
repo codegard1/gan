@@ -3,7 +3,5 @@ dist/
 .next/
 next-env.d.ts
 public/monaco/
-data/*.db
-data/*.db-*
 coverage/
 *.tsbuildinfo

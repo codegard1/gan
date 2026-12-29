@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
-import { openDatabase } from '../src/db/client.js';
-import { createWebServer } from '../src/web/server.js';
+import { evaluateAuth } from '../src/auth/netlify.js';
+import { InMemoryMongoDriver } from '../src/db/mongo.js';
+import { getRepository } from '../src/db/repository.js';
+import { handleApiRequest, type ApiServiceOptions } from '../src/server/api-service.js';
+import { importSeedsToMongo } from '../src/sync/mongo-sync.js';
 
 function writeTempSeeds(dir: string): void {
   writeFileSync(
@@ -30,6 +32,44 @@ function writeTempSeeds(dir: string): void {
   );
 }
 
+function createTestServer(options: ApiServiceOptions): Server {
+  const repository = getRepository({
+    repository: options.repository,
+    backend: options.backend,
+    store: options.store,
+    mongoDriver: options.mongoDriver,
+    seedDir: options.seedDir
+  });
+  const boundOptions: ApiServiceOptions = { ...options, repository };
+
+  return createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    const result = await handleApiRequest(
+      {
+        method: req.method ?? 'GET',
+        url,
+        headers: {
+          get(name: string): string | null {
+            const val = req.headers[name.toLowerCase()];
+            if (typeof val === 'string') return val;
+            if (Array.isArray(val)) return val[0] ?? null;
+            return null;
+          }
+        },
+        readJson: async () => (raw ? JSON.parse(raw) : {})
+      },
+      boundOptions
+    );
+    res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(result.body));
+  });
+}
+
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -44,13 +84,11 @@ async function closeServer(server: Server): Promise<void> {
   await new Promise<void>((resolve, reject) => server.close(err => (err ? reject(err) : resolve())));
 }
 
-describe('web workbench server', () => {
-  let db: DatabaseSync;
+describe('web API service (seed fallback + MongoDB + Netlify Identity auth)', () => {
   let seedDir: string;
   let server: Server | undefined;
 
   beforeEach(() => {
-    db = openDatabase(':memory:');
     seedDir = mkdtempSync(join(tmpdir(), 'conlang-web-'));
     writeTempSeeds(seedDir);
   });
@@ -60,20 +98,19 @@ describe('web workbench server', () => {
       await closeServer(server);
       server = undefined;
     }
-    db.close();
     rmSync(seedDir, { recursive: true, force: true });
   });
 
-  it('serves the UI, supports CRUD across all 5 domains, and executes the persistence loop', async () => {
-    server = createWebServer({ db, seedDir });
+  it('supports seed fallback mode with /api/bootstrap and full CRUD across all 5 domains', async () => {
+    server = createTestServer({ seedDir, authRequired: false });
     const base = await listen(server);
 
-    const htmlRes = await fetch(`${base}/`);
-    expect(htmlRes.status).toBe(200);
-    expect(await htmlRes.text()).toContain('Conlang Workbench');
-
-    const initialStatus = await (await fetch(`${base}/api/seeds/status`)).json();
-    expect(initialStatus.inSync).toBe(true);
+    const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+    expect(boot.meta).toMatchObject({ backend: 'seed', readOnly: false, authRequired: false });
+    expect(boot.lexicon).toHaveLength(1);
+    expect(boot.lexicon[0].computedScript).toBe('sυnα');
+    expect(boot.orthoRules).toHaveLength(2);
+    expect(boot.corpus).toHaveLength(1);
 
     // Lexicon CRUD
     const lexCreate = await fetch(`${base}/api/lexicon`, {
@@ -95,34 +132,30 @@ describe('web workbench server', () => {
     })).status).toBe(200);
 
     // Ortho CRUD & validation
-    const badOrtho = await fetch(`${base}/api/ortho-rules`, {
+    expect((await fetch(`${base}/api/ortho-rules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phonemicSeq: 'x', scriptSeq: 'χ', contextLeft: '[invalid' })
-    });
-    expect(badOrtho.status).toBe(400);
+    })).status).toBe(400);
 
-    const orthoCreate = await fetch(`${base}/api/ortho-rules`, {
+    expect((await fetch(`${base}/api/ortho-rules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phonemicSeq: 't', scriptSeq: 'τ', priority: 100, direction: 'both' })
-    });
-    expect(orthoCreate.status).toBe(201);
+    })).status).toBe(201);
 
     // Cypher CRUD + preview
-    const badCypher = await fetch(`${base}/api/cypher-rules`, {
+    expect((await fetch(`${base}/api/cypher-rules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ruleType: 'sound_change', pattern: '[bad', replacement: '' })
-    });
-    expect(badCypher.status).toBe(400);
+    })).status).toBe(400);
 
-    const cypherCreate = await fetch(`${base}/api/cypher-rules`, {
+    expect((await fetch(`${base}/api/cypher-rules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ruleType: 'prefix', pattern: '', replacement: 'k-', priority: 10 })
-    });
-    expect(cypherCreate.status).toBe(201);
+    })).status).toBe(201);
 
     const preview = await (await fetch(`${base}/api/cypher/preview`, {
       method: 'POST',
@@ -132,103 +165,163 @@ describe('web workbench server', () => {
     expect(preview.output).toBe('k-sky');
 
     // Grammar PUT
-    const gramRes = await fetch(`${base}/api/grammar`, {
+    expect((await fetch(`${base}/api/grammar`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ wordOrder: ['verb', 'subject', 'object'], affixSlots: ['prefix', 'stem'], agreementRules: [] })
-    });
-    expect(gramRes.status).toBe(200);
+    })).status).toBe(200);
 
     // Corpus CRUD
-    const corpusCreate = await fetch(`${base}/api/corpus`, {
+    expect((await fetch(`${base}/api/corpus`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ english: 'star', phonemic: 'tula', interlinearGloss: 'star' })
-    });
-    expect(corpusCreate.status).toBe(201);
+    })).status).toBe(201);
 
-    // Translate, ortho, check
-    const tr = await (await fetch(`${base}/api/translate`, {
-      method: 'POST',
+    // JSON bulk import
+    const imp = await fetch(`${base}/api/import-json`, {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ glosses: ['sun', 'star'] })
-    })).json();
-    expect(tr.phonemic).toBe('suna tula');
-    expect(tr.script).toBe('sυnα τυlα');
-
-    const check = await (await fetch(`${base}/api/check`)).json();
-    expect(check.checkedCount).toBe(2);
-
-    const live = await fetch(`${base}/api/translate/live`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: 'Do you want the red ball?', mood: 'auto' })
+      body: JSON.stringify({
+        domain: 'lexicon',
+        content: JSON.stringify([{ gloss: 'moon', phonemic: 'luna', pos: 'noun' }])
+      })
     });
-    expect(live.status).toBe(200);
-    const liveBody = await live.json();
-    expect(liveBody.mood).toBe('interrogative');
-    expect(liveBody.layer1).toBeTruthy();
-    expect(liveBody.layer2).toBeTruthy();
-    expect(liveBody.layer3).toBeTruthy();
-    expect(liveBody.layer4).toBeTruthy();
-    expect(liveBody.layer5).toBeTruthy();
+    expect(imp.status).toBe(200);
+    expect((await imp.json()).applied).toBe(1);
 
-    // Persistence loop: dirty -> persist -> clean -> scratch delete -> reset -> restored
-    expect((await (await fetch(`${base}/api/seeds/status`)).json()).inSync).toBe(false);
-    const persisted = await fetch(`${base}/api/seeds/persist`, { method: 'POST' });
-    expect(persisted.status).toBe(200);
-    expect((await persisted.json()).status.inSync).toBe(true);
-
-    expect((await fetch(`${base}/api/lexicon/${lexId}`, { method: 'DELETE' })).status).toBe(200);
-    expect((await (await fetch(`${base}/api/seeds/status`)).json()).inSync).toBe(false);
-
-    const reset = await fetch(`${base}/api/seeds/reset`, { method: 'POST' });
-    expect(reset.status).toBe(200);
-    expect((await reset.json()).status.inSync).toBe(true);
-    const afterReset = await (await fetch(`${base}/api/lexicon?search=star`)).json();
-    expect(afterReset).toHaveLength(1);
-    expect(afterReset[0].phonemic).toBe('tula');
+    // Removed local seed persistence routes return 404
+    expect((await fetch(`${base}/api/seeds/status`)).status).toBe(404);
+    expect((await fetch(`${base}/api/seeds/persist`, { method: 'POST' })).status).toBe(404);
   });
 
-  it('enforces CONLANG_TOKEN on mutating endpoints while leaving reads and previews open', async () => {
-    server = createWebServer({ db, seedDir, token: 'secret-123' });
+  it('requires authenticated and authorized Netlify Identity users for MongoDB writes', async () => {
+    const driver = new InMemoryMongoDriver();
+    await importSeedsToMongo({ seedDir, mongoDbName: 'test_db', driver });
+
+    const verifyJwt = async (jwt: string) => {
+      if (jwt === 'editor-jwt') {
+        return { email: 'chris@example.com', roles: ['editor'], provider: 'netlify-identity' as const };
+      }
+      if (jwt === 'visitor-jwt') {
+        return { email: 'stranger@example.com', roles: ['viewer'], provider: 'netlify-identity' as const };
+      }
+      return null;
+    };
+
+    server = createTestServer({
+      backend: 'mongodb',
+      mongoDriver: driver,
+      netlifySiteUrl: 'https://gan.netlify.app',
+      allowedEmails: ['chris@example.com'],
+      requiredRole: 'editor',
+      verifyJwt
+    });
     const base = await listen(server);
 
-    const metaUnauth = await (await fetch(`${base}/api/meta`)).json();
-    expect(metaUnauth).toMatchObject({ name: 'Conlang Workbench', authRequired: true, authenticated: false });
-
-    // Reads & stateless previews stay open
-    expect((await fetch(`${base}/api/lexicon`)).status).toBe(200);
-    expect((await fetch(`${base}/api/translate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ glosses: ['sun'] })
-    })).status).toBe(200);
-
-    // Writes blocked without token
+    // 1. Unauthenticated visitor: can read bootstrap, marked readOnly, writes blocked with 401
+    const unauthBoot = await (await fetch(`${base}/api/bootstrap`)).json();
+    expect(unauthBoot.meta).toMatchObject({
+      backend: 'mongodb',
+      authRequired: true,
+      authenticated: false,
+      authorized: false,
+      readOnly: true
+    });
     expect((await fetch(`${base}/api/lexicon`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ gloss: 'sky', phonemic: 'kela', pos: 'noun' })
     })).status).toBe(401);
-    expect((await fetch(`${base}/api/seeds/persist`, { method: 'POST' })).status).toBe(401);
-    expect((await fetch(`${base}/api/seeds/reset`, { method: 'POST' })).status).toBe(401);
 
-    // Writes allowed with X-Conlang-Token and Authorization: Bearer
+    // 2. Authenticated but unauthorized user: marked readOnly, writes blocked with 403
+    const visitorMeta = await (await fetch(`${base}/api/meta`, {
+      headers: { Authorization: 'Bearer visitor-jwt' }
+    })).json();
+    expect(visitorMeta).toMatchObject({
+      authenticated: true,
+      authorized: false,
+      readOnly: true
+    });
     expect((await fetch(`${base}/api/lexicon`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Conlang-Token': 'secret-123' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer visitor-jwt' },
       body: JSON.stringify({ gloss: 'sky', phonemic: 'kela', pos: 'noun' })
-    })).status).toBe(201);
+    })).status).toBe(403);
 
-    expect((await fetch(`${base}/api/seeds/persist`, {
+    // 3. Authenticated & authorized editor: full CRUD commits directly to MongoDB
+    const editorHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer editor-jwt'
+    };
+    const editorBoot = await (await fetch(`${base}/api/bootstrap`, { headers: editorHeaders })).json();
+    expect(editorBoot.meta).toMatchObject({
+      authenticated: true,
+      authorized: true,
+      readOnly: false
+    });
+    const prevSyncedAt = editorBoot.meta.syncedAt;
+
+    const createRes = await fetch(`${base}/api/lexicon`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer secret-123' }
-    })).status).toBe(200);
+      headers: editorHeaders,
+      body: JSON.stringify({ gloss: 'sky', phonemic: 'kela', pos: 'noun' })
+    });
+    expect(createRes.status).toBe(201);
+    const { id: skyId } = await createRes.json();
+    expect(skyId).toBe(2);
 
-    const metaAuth = await (await fetch(`${base}/api/meta`, {
-      headers: { Authorization: 'Bearer secret-123' }
-    })).json();
-    expect(metaAuth.authenticated).toBe(true);
+    // Verify MongoDB driver itself received the write and updated sync_meta
+    const snap = await driver.readSnapshot();
+    expect(snap.lexicon.some(doc => doc._id === skyId && doc.gloss === 'sky')).toBe(true);
+    expect(snap.meta?.syncedAt).toBeTruthy();
+    expect(snap.meta?.syncedAt).not.toBe(prevSyncedAt);
+
+    // Verify update & delete
+    expect((await fetch(`${base}/api/lexicon/${skyId}`, {
+      method: 'PUT',
+      headers: editorHeaders,
+      body: JSON.stringify({ gloss: 'sky', phonemic: 'kelo', pos: 'noun' })
+    })).status).toBe(200);
+    expect((await driver.readSnapshot()).lexicon.find(doc => doc._id === skyId)?.phonemic).toBe('kelo');
+
+    expect((await fetch(`${base}/api/lexicon/${skyId}`, {
+      method: 'DELETE',
+      headers: editorHeaders
+    })).status).toBe(200);
+    expect((await driver.readSnapshot()).lexicon.some(doc => doc._id === skyId)).toBe(false);
+
+    // Verify bulk JSON import commits directly to MongoDB
+    const importRes = await fetch(`${base}/api/import-json`, {
+      method: 'PUT',
+      headers: editorHeaders,
+      body: JSON.stringify({
+        domain: 'orthoRules',
+        content: JSON.stringify([{ phonemicSeq: 's', scriptSeq: 'σ', priority: 50, direction: 'both' }])
+      })
+    });
+    expect(importRes.status).toBe(200);
+    expect((await driver.readSnapshot()).orthoRules).toHaveLength(1);
+  });
+
+  it('evaluates Netlify Identity JWTs cleanly via evaluateAuth', async () => {
+    const headers = new Headers({ Authorization: 'Bearer fake-netlify-jwt' });
+    const auth = await evaluateAuth(headers, {
+      backend: 'mongodb',
+      netlifySiteUrl: 'https://gan.netlify.app',
+      verifyJwt: async (jwt, siteUrl) => {
+        if (jwt === 'fake-netlify-jwt' && siteUrl === 'https://gan.netlify.app') {
+          return { email: 'chris@example.com', roles: ['editor'], provider: 'netlify-identity' };
+        }
+        return null;
+      }
+    });
+    expect(auth.authenticated).toBe(true);
+    expect(auth.authorized).toBe(true);
+    expect(auth.user).toEqual({
+      email: 'chris@example.com',
+      roles: ['editor'],
+      provider: 'netlify-identity'
+    });
   });
 });
