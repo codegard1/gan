@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -36,7 +36,11 @@ import { checkLexiconConsistency } from '../core/orthography.js';
 import { createStore } from '../core/store.js';
 import { useAppContext } from './FluentProviders';
 import { JsonMonacoEditor } from './JsonMonacoEditor';
+import { CorpusCheckCard } from './CorpusCheckCard';
+import { GrammarTab } from './GrammarTab';
 import { LiveTranslatorTab } from './LiveTranslatorTab';
+import { MorphologyTab } from './MorphologyTab';
+import { PhonologyTab } from './PhonologyTab';
 import { OrthoScriptView } from './OrthoScriptView';
 import { SortableFilterableTable, type ColumnDef, type FacetFilter } from './SortableFilterableTable';
 import {
@@ -51,7 +55,7 @@ import {
   type OrthoRuleRow
 } from './types';
 
-type TabKey = 'translator' | 'lexicon' | 'ortho' | 'cypher' | 'grammar' | 'corpus' | 'studio';
+type TabKey = 'translator' | 'lexicon' | 'phonology' | 'ortho' | 'morphology' | 'grammar' | 'cypher' | 'corpus' | 'studio';
 
 const DOMAIN_FILENAMES: Record<JsonDomain, string> = {
   lexicon: 'lexicon.seed.json',
@@ -87,6 +91,8 @@ export function WorkbenchApp() {
   const [studioDomain, setStudioDomain] = useState<JsonDomain>('grammar');
   const [studioText, setStudioText] = useState('{}');
   const [grammarJson, setGrammarJson] = useState('{}');
+  const [grammarDirty, setGrammarDirty] = useState(false);
+  const grammarDirtyRef = useRef(false);
 
   // Forms state
   const glyphFileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -178,15 +184,20 @@ export function WorkbenchApp() {
     })), null, 2);
   }, [lexicon, orthoRules, cypherRules, grammar, corpus]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (options: { discardGrammarEdits?: boolean } = {}) => {
     try {
       const boot = await apiFetch<BootstrapPayload>('/api/bootstrap');
       setMeta(boot.meta);
       setLexicon(boot.lexicon);
       setOrthoRules(boot.orthoRules);
       setCypherRules(boot.cypherRules);
-      setGrammar(boot.grammar);
-      setGrammarJson(JSON.stringify(boot.grammar, null, 2));
+      // Unsaved edits in the language forms survive a refresh triggered by saving something else.
+      if (!grammarDirtyRef.current || options.discardGrammarEdits) {
+        setGrammar(boot.grammar);
+        setGrammarJson(JSON.stringify(boot.grammar, null, 2));
+        grammarDirtyRef.current = false;
+        setGrammarDirty(false);
+      }
       setCorpus(boot.corpus);
       setRefreshKey(k => k + 1);
     } catch (err) {
@@ -221,6 +232,39 @@ export function WorkbenchApp() {
   );
 
   const readOnly = meta ? Boolean(meta.readOnly) : true;
+
+  // Edits in the Phonology / Morphology / Grammar forms apply to the live translator at once
+  // and are committed together with one Save.
+  const updateGrammar = useCallback((next: GrammarSpecData) => {
+    setGrammar(next);
+    setGrammarJson(JSON.stringify(next, null, 2));
+    grammarDirtyRef.current = true;
+    setGrammarDirty(true);
+  }, []);
+
+  const saveGrammar = async () => {
+    // Half-filled rows are kept on screen but left out of what is stored.
+    const cleaned: GrammarSpecData = {
+      ...grammar,
+      ...(grammar.phonology ? {
+        phonology: {
+          ...grammar.phonology,
+          phonemes: grammar.phonology.phonemes.filter(p => p.symbol.trim().length > 0),
+          classes: grammar.phonology.classes.filter(c => /^[A-Z][A-Za-z0-9]*$/.test(c.name)),
+          forbidden: grammar.phonology.forbidden.filter(c => c.pattern.trim().length > 0),
+          rules: grammar.phonology.rules.filter(r => r.target || r.left || r.right)
+        }
+      } : {}),
+      ...(grammar.pronouns ? { pronouns: grammar.pronouns.filter(p => p.form.trim().length > 0) } : {})
+    };
+    try {
+      await apiFetch('/api/grammar', { method: 'PUT', body: JSON.stringify(cleaned) });
+      notify('Saved language specification');
+      await refreshAll({ discardGrammarEdits: true });
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    }
+  };
 
   const openStudioFor = (domain: JsonDomain) => {
     setStudioDomain(domain);
@@ -546,9 +590,11 @@ export function WorkbenchApp() {
         <TabList selectedValue={tab} onTabSelect={(_, data) => setTab(data.value as TabKey)}>
           <Tab value="translator">Live Translator</Tab>
           <Tab value="lexicon">Lexicon ({lexicon.length})</Tab>
+          <Tab value="phonology">Sounds</Tab>
           <Tab value="ortho">Orthography ({orthoRules.length})</Tab>
+          <Tab value="morphology">Word forms</Tab>
+          <Tab value="grammar">Sentence grammar</Tab>
           <Tab value="cypher">Cypher ({cypherRules.length})</Tab>
-          <Tab value="grammar">Grammar</Tab>
           <Tab value="corpus">Corpus ({corpus.length})</Tab>
           <Tab value="studio">JSON Studio & Checks</Tab>
         </TabList>
@@ -785,107 +831,64 @@ export function WorkbenchApp() {
           </div>
         )}
 
+        {(tab === 'phonology' || tab === 'morphology' || tab === 'grammar') && (
+          <div className="cw-save-bar">
+            <Text size={200}>
+              {grammarDirty
+                ? 'You have unsaved changes. They already apply to the Live Translator in this browser tab.'
+                : 'Changes here apply to the Live Translator immediately and are stored when you save.'}
+            </Text>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {grammarDirty && <Badge appearance="tint" color="warning">Unsaved</Badge>}
+              {grammarDirty && (
+                <Button size="small" onClick={() => refreshAll({ discardGrammarEdits: true })}>Discard</Button>
+              )}
+              <Button
+                size="small"
+                appearance="primary"
+                icon={<SaveRegular />}
+                disabled={readOnly || !grammarDirty}
+                onClick={saveGrammar}
+                title={readOnly ? 'Sign in to save' : undefined}
+              >
+                {readOnly ? 'Sign in to save' : 'Save'}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'phonology' && (
+          <PhonologyTab grammar={grammar} onChange={updateGrammar} lexicon={lexicon} />
+        )}
+
+        {tab === 'morphology' && (
+          <MorphologyTab grammar={grammar} onChange={updateGrammar} store={clientStore} corpus={corpus} orthoRules={orthoRules} />
+        )}
+
         {tab === 'grammar' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <GrammarTab grammar={grammar} onChange={updateGrammar} />
             <Card>
-              <Text weight="semibold" size={400} style={{ display: 'block', marginBottom: 10 }}>Grammar Controls</Text>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <Input
-                  value={(grammar.wordOrder ?? []).join(', ')}
-                  disabled={readOnly}
-                  onChange={(_, d) => {
-                    const next = { ...grammar, wordOrder: d.value.split(',').map(s => s.trim()).filter(Boolean) };
-                    setGrammar(next);
-                    setGrammarJson(JSON.stringify(next, null, 2));
-                  }}
-                  contentBefore={<Text size={100} weight="semibold">Word order:</Text>}
-                />
-                <Input
-                  value={grammar.articles?.definite ?? ''}
-                  disabled={readOnly}
-                  onChange={(_, d) => {
-                    const next = { ...grammar, articles: { ...(grammar.articles ?? { definite: 'se', indefinite: null, position: 'before_noun' }), definite: d.value || null } };
-                    setGrammar(next);
-                    setGrammarJson(JSON.stringify(next, null, 2));
-                  }}
-                  contentBefore={<Text size={100} weight="semibold">Def. article:</Text>}
-                />
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input
-                    value={grammar.moodCopulas?.interrogative ?? ''}
-                    disabled={readOnly}
-                    onChange={(_, d) => {
-                      const next = { ...grammar, moodCopulas: { ...(grammar.moodCopulas ?? { position: 'after_subject', declarative: null, interrogative: 'eb', subjunctive: 'at' }), interrogative: d.value || null } };
-                      setGrammar(next);
-                      setGrammarJson(JSON.stringify(next, null, 2));
+              <details>
+                <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Advanced: edit the whole language specification as JSON</summary>
+                <div style={{ marginTop: 10 }}>
+                  <JsonMonacoEditor
+                    domain="grammar"
+                    value={grammarJson}
+                    onChange={setGrammarJson}
+                    readOnly={readOnly}
+                    height="340px"
+                    applyLabel="Save JSON"
+                    onApply={async content => {
+                      try {
+                        await apiFetch('/api/import-json', { method: 'PUT', body: JSON.stringify({ domain: 'grammar', content }) });
+                        notify('Saved language specification JSON');
+                        await refreshAll({ discardGrammarEdits: true });
+                      } catch (err) { notify((err as Error).message, 'error'); }
                     }}
-                    contentBefore={<Text size={100} weight="semibold">INT copula:</Text>}
-                    style={{ flex: 1 }}
-                  />
-                  <Input
-                    value={grammar.moodCopulas?.subjunctive ?? ''}
-                    disabled={readOnly}
-                    onChange={(_, d) => {
-                      const next = { ...grammar, moodCopulas: { ...(grammar.moodCopulas ?? { position: 'after_subject', declarative: null, interrogative: 'eb', subjunctive: 'at' }), subjunctive: d.value || null } };
-                      setGrammar(next);
-                      setGrammarJson(JSON.stringify(next, null, 2));
-                    }}
-                    contentBefore={<Text size={100} weight="semibold">SUBJ copula:</Text>}
-                    style={{ flex: 1 }}
                   />
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input
-                    value={grammar.degree?.comparativePrefix ?? 'tso-'}
-                    disabled={readOnly}
-                    onChange={(_, d) => {
-                      const next = { ...grammar, degree: { ...(grammar.degree ?? { comparativePrefix: 'tso-', superlativePrefix: 'tsola-' }), comparativePrefix: d.value } };
-                      setGrammar(next);
-                      setGrammarJson(JSON.stringify(next, null, 2));
-                    }}
-                    contentBefore={<Text size={100} weight="semibold">more:</Text>}
-                    style={{ flex: 1 }}
-                  />
-                  <Input
-                    value={grammar.degree?.superlativePrefix ?? 'tsola-'}
-                    disabled={readOnly}
-                    onChange={(_, d) => {
-                      const next = { ...grammar, degree: { ...(grammar.degree ?? { comparativePrefix: 'tso-', superlativePrefix: 'tsola-' }), superlativePrefix: d.value } };
-                      setGrammar(next);
-                      setGrammarJson(JSON.stringify(next, null, 2));
-                    }}
-                    contentBefore={<Text size={100} weight="semibold">most:</Text>}
-                    style={{ flex: 1 }}
-                  />
-                </div>
-                {!readOnly && (
-                  <Button appearance="primary" icon={<SaveRegular />} onClick={async () => {
-                    try {
-                      await apiFetch('/api/grammar', { method: 'PUT', body: JSON.stringify(grammar) });
-                      notify('Saved grammar specification');
-                      await refreshAll();
-                    } catch (err) { notify((err as Error).message, 'error'); }
-                  }}>Save Grammar</Button>
-                )}
-              </div>
-            </Card>
-            <Card>
-              <Text weight="semibold" size={400} style={{ display: 'block', marginBottom: 10 }}>Live Grammar JSON (Monaco)</Text>
-              <JsonMonacoEditor
-                domain="grammar"
-                value={grammarJson}
-                onChange={setGrammarJson}
-                readOnly={readOnly}
-                height="340px"
-                applyLabel="Save Grammar JSON"
-                onApply={async content => {
-                  try {
-                    await apiFetch('/api/import-json', { method: 'PUT', body: JSON.stringify({ domain: 'grammar', content }) });
-                    notify('Saved grammar JSON');
-                    await refreshAll();
-                  } catch (err) { notify((err as Error).message, 'error'); }
-                }}
-              />
+              </details>
             </Card>
           </div>
         )}
@@ -928,6 +931,7 @@ export function WorkbenchApp() {
                 </div>
               </Card>
             )}
+            <CorpusCheckCard store={clientStore} />
             <Card>
               <SortableFilterableTable
                 rows={corpus}

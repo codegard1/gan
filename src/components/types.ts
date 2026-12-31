@@ -1,3 +1,5 @@
+import type { GrammarSpec } from '../core/types.js';
+
 export type ApiMeta = {
   name: string;
   backend: 'mongodb' | 'seed';
@@ -45,30 +47,7 @@ export type CypherRuleRow = {
   notes: string | null;
 };
 
-export type GrammarSpecData = {
-  wordOrder: string[];
-  affixSlots: string[];
-  agreementRules: { feature: string; targets: string[] }[];
-  modifiers?: {
-    adverbPosition: 'after_verb' | 'before_verb' | 'clause_final';
-    adjectivePosition: 'after_noun' | 'before_noun';
-  };
-  articles?: {
-    definite: string | null;
-    indefinite: string | null;
-    position: 'before_noun' | 'after_noun';
-  };
-  moodCopulas?: {
-    position: 'after_subject' | 'clause_initial' | 'clause_final';
-    declarative: string | null;
-    interrogative: string | null;
-    subjunctive: string | null;
-  };
-  degree?: {
-    comparativePrefix: string;
-    superlativePrefix: string;
-  };
-};
+export type GrammarSpecData = GrammarSpec;
 
 export type CorpusRow = {
   id: number;

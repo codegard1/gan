@@ -28,5 +28,9 @@
   "degree": {
     "comparativePrefix": "tso-",
     "superlativePrefix": "tsola-"
+  },
+  "morphology": {
+    "lemmatizeInflections": true,
+    "rules": []
   }
 }

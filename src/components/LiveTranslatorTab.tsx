@@ -31,7 +31,7 @@ const PRESETS = [
 ];
 
 function roleClass(role: string): string {
-  const allowed = new Set(['verb', 'adverb', 'pronoun', 'copula', 'article', 'noun', 'adjective', 'preposition', 'conjunction', 'auxiliary', 'degree']);
+  const allowed = new Set(['verb', 'adverb', 'pronoun', 'copula', 'article', 'noun', 'adjective', 'preposition', 'conjunction', 'auxiliary', 'degree', 'particle']);
   return `cw-role-${allowed.has(role) ? role : 'other'}`;
 }
 
@@ -154,6 +154,33 @@ export function LiveTranslatorTab({
           </div>
         </div>
 
+        {result && (result.ipa || result.unmarkedFeatures.length > 0 || result.ruleErrors.length > 0 || result.phraseSteps.length > 0) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+            {result.ipa && (
+              <Text size={300}>
+                <span className="cw-headline-label" style={{ display: 'inline', marginRight: 8 }}>IPA</span>
+                <span className="cw-mono">/{result.ipa}/</span>
+              </Text>
+            )}
+            {result.phraseSteps.map((s, i) => (
+              <Text key={i} size={200}>
+                Across words, sound rule <strong>{s.rule.name || s.ruleIndex + 1}</strong>: <span className="cw-mono">{s.before} → {s.after}</span>
+              </Text>
+            ))}
+            {result.unmarkedFeatures.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <Tooltip content="English expressed these, but no Word forms rule says how your language does. They were left out. Add a rule under Word forms when you are ready." relationship="description">
+                  <Text size={200} weight="semibold">Not yet covered:</Text>
+                </Tooltip>
+                {result.unmarkedFeatures.map(f => <span key={f} className="cw-chip cw-chip-warn">{f.replace(/_/g, ' ')}</span>)}
+              </div>
+            )}
+            {result.ruleErrors.map((e, i) => (
+              <Text key={i} size={200} style={{ color: 'var(--colorPaletteRedForeground1)' }}>{e}</Text>
+            ))}
+          </div>
+        )}
+
         {/* Translation Method Provenance Meter */}
         {metrics && (
           <div className="cw-provenance-card" style={{ marginTop: 14 }}>
@@ -210,6 +237,7 @@ export function LiveTranslatorTab({
           <span className="cw-legend-pill cw-role-adjective">ADJECTIVE / DEG</span>
           <span className="cw-legend-pill cw-role-preposition">PREP</span>
           <span className="cw-legend-pill cw-role-conjunction">CONJ</span>
+          <span className="cw-legend-pill cw-role-particle">PARTICLE</span>
           <span className="cw-legend-pill cw-role-auxiliary">STRIPPED AUX</span>
         </div>
         <Text size={100} style={{ opacity: 0.7, marginTop: 4, display: 'block' }}>
@@ -255,7 +283,7 @@ export function LiveTranslatorTab({
             {/* Layer 2 */}
             <div className="cw-layer-card">
               <div className="cw-layer-head">
-                <div className="cw-layer-title"><span className="cw-layer-num">2</span> Morphology, Contractions & Degree Rewrites</div>
+                <div className="cw-layer-title"><span className="cw-layer-num">2</span> English Analysis: Helper Words, Endings & Degree</div>
                 <Text size={100} style={{ opacity: 0.75 }}>{result.layer2.events.length} rewrite(s)</Text>
               </div>
               <div className="cw-layer-body">
@@ -332,7 +360,7 @@ export function LiveTranslatorTab({
             {/* Layer 4 */}
             <div className="cw-layer-card">
               <div className="cw-layer-head">
-                <div className="cw-layer-title"><span className="cw-layer-num">4</span> Lexical, Pattern & Cypher Resolution Trace</div>
+                <div className="cw-layer-title"><span className="cw-layer-num">4</span> Lexicon, Word Forms & Sound Rules</div>
                 <Text size={100} style={{ opacity: 0.75 }}>Yellow = char_map · Pink = affix/degree · Blue = sound_change</Text>
               </div>
               <div className="cw-layer-body">
@@ -415,7 +443,7 @@ export function LiveTranslatorTab({
                             <div className="cw-mono" style={{ fontWeight: 700, fontSize: '0.94rem' }}>
                               {tok.displayGloss} → {tok.phonemic}
                             </div>
-                            {(tok.degreePrefix || tok.affixSuffix) && (
+                            {(tok.degreePrefix || tok.affixSuffix) && !(tok.morphemes && tok.morphemes.length > 1) && (
                               <div className="cw-span-strip" style={{ marginTop: 4 }}>
                                 {tok.degreePrefix && (
                                   <span className="cw-cspan cw-cspan-affix">
@@ -436,6 +464,31 @@ export function LiveTranslatorTab({
                               </div>
                             )}
                           </div>
+                        )}
+
+                        {tok.morphemes && tok.morphemes.length > 1 && (
+                          <div className="cw-span-strip" style={{ marginTop: 4 }}>
+                            {tok.morphemes.map((m: any, mi: number) => (
+                              <span key={mi} className={`cw-cspan ${m.kind === 'stem' ? 'cw-morph-stem' : 'cw-cspan-affix'}`}>
+                                <span>{m.text}</span>
+                                <span className="cw-cspan-rule">{m.kind === 'stem' ? 'stem' : m.label}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {tok.soundSteps && tok.soundSteps.map((s: any, si: number) => (
+                          <div key={si} style={{ fontSize: '0.72rem', marginTop: 3 }}>
+                            sound rule <strong>{s.rule.name || s.ruleIndex + 1}</strong>: <span className="cw-mono">{s.before} → {s.after}</span>
+                          </div>
+                        ))}
+                        {tok.featureOutcomes && tok.featureOutcomes.length > 0 && (
+                          <ul className="cw-outcome-list">
+                            {tok.featureOutcomes.map((o: any, oi: number) => (
+                              <li key={oi} className={o.status === 'rule' ? 'cw-outcome-rule' : o.status === 'lexical' ? 'cw-outcome-lexical' : 'cw-outcome-unmarked'}>
+                                {o.description}
+                              </li>
+                            ))}
+                          </ul>
                         )}
                       </div>
                     );
