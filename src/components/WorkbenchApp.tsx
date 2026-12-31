@@ -37,6 +37,7 @@ import { createStore } from '../core/store.js';
 import { useAppContext } from './FluentProviders';
 import { JsonMonacoEditor } from './JsonMonacoEditor';
 import { CorpusCheckCard } from './CorpusCheckCard';
+import { DailyReviewTab } from './DailyReviewTab';
 import { EnglishChecklistTab } from './EnglishChecklistTab';
 import { GlyphStudio, type GlyphSaveArgs } from './GlyphStudio';
 import { GrammarTab } from './GrammarTab';
@@ -57,7 +58,7 @@ import {
   type OrthoRuleRow
 } from './types';
 
-type TabKey = 'translator' | 'checklist' | 'lexicon' | 'phonology' | 'ortho' | 'glyphs' | 'morphology' | 'grammar' | 'cypher' | 'corpus' | 'studio';
+type TabKey = 'translator' | 'review' | 'checklist' | 'lexicon' | 'phonology' | 'ortho' | 'glyphs' | 'morphology' | 'grammar' | 'cypher' | 'corpus' | 'studio';
 
 const DOMAIN_FILENAMES: Record<JsonDomain, string> = {
   lexicon: 'lexicon.seed.json',
@@ -244,6 +245,51 @@ export function WorkbenchApp() {
     grammarDirtyRef.current = true;
     setGrammarDirty(true);
   }, []);
+
+  const approveWord = async (word: LexiconRow, phonemic: string): Promise<boolean> => {
+    try {
+      await apiFetch(`/api/lexicon/${word.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          gloss: word.gloss,
+          phonemic,
+          // A stored script spelling belongs to the old form; let it be recomputed if the form changed.
+          scriptForm: phonemic === word.phonemic ? word.scriptForm : null,
+          pos: word.pos,
+          isOverride: true,
+          source: 'manual',
+          notes: word.notes === 'backfilled' ? null : word.notes
+        })
+      });
+      await refreshAll();
+      return true;
+    } catch (err) {
+      notify((err as Error).message, 'error');
+      return false;
+    }
+  };
+
+  const approveSentence = async ({ corpusId, english, phonemic, gloss }: { corpusId: number | null; english: string; phonemic: string; gloss: string | null }): Promise<boolean> => {
+    try {
+      const existing = corpusId !== null ? corpus.find(c => c.id === corpusId) : undefined;
+      await apiFetch(corpusId !== null ? `/api/corpus/${corpusId}` : '/api/corpus', {
+        method: corpusId !== null ? 'PUT' : 'POST',
+        body: JSON.stringify({
+          english,
+          phonemic,
+          rawScript: null,
+          interlinearGloss: gloss ?? existing?.interlinearGloss ?? null,
+          needsReview: false,
+          reviewReason: null
+        })
+      });
+      await refreshAll();
+      return true;
+    } catch (err) {
+      notify((err as Error).message, 'error');
+      return false;
+    }
+  };
 
   const saveGlyph = async ({ ruleId, phonemicSeq, scriptSeq, glyphUrl }: GlyphSaveArgs): Promise<boolean> => {
     try {
@@ -622,8 +668,9 @@ export function WorkbenchApp() {
 
       {/* Navigation Tabs */}
       <div style={{ background: 'var(--colorNeutralBackground1)', borderBottom: '1px solid var(--colorNeutralStroke2)', padding: '0 20px', overflowX: 'auto' }}>
-        <TabList selectedValue={tab} onTabSelect={(_, data) => setTab(data.value as TabKey)}>
+        <TabList selectedValue={tab} onTabSelect={(_, data) => setTab(data.value as TabKey)} style={{ flexWrap: 'wrap' }}>
           <Tab value="translator">Live Translator</Tab>
+          <Tab value="review">Daily review</Tab>
           <Tab value="checklist">English checklist</Tab>
           <Tab value="lexicon">Lexicon ({lexicon.length})</Tab>
           <Tab value="phonology">Sounds</Tab>
@@ -794,6 +841,18 @@ export function WorkbenchApp() {
               />
             </Card>
           </div>
+        )}
+
+        {tab === 'review' && (
+          <DailyReviewTab
+            lexicon={lexicon}
+            corpus={corpus}
+            orthoRules={orthoRules}
+            store={clientStore}
+            readOnly={readOnly}
+            onApproveWord={approveWord}
+            onApproveSentence={approveSentence}
+          />
         )}
 
         {tab === 'checklist' && (

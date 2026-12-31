@@ -8,6 +8,7 @@ The app's job is to account for what English does (endings, helper words, word o
 
 | Tab | What goes there |
 | :--- | :--- |
+| **Daily review** | Progress metrics (words and sentences you have approved, by part of speech, English constructions covered) and a daily set of words and sentences to confirm or correct, with a streak. |
 | **English checklist** | A catalogue of English constructions (past tense, dummy "do", plurals, questions, ...). Each row is translated live and marked *Mapped*, *Needs your rule*, or *Not recognised yet*. |
 | **Sounds** | Sound inventory, sound classes, syllable shapes, forbidden sequences, and ordered sound rules. Includes a tester and a lexicon conformance check. |
 | **Letter shapes** | Turn a photo of handwriting into a clean vector letter (automatic trace, or redraw over the photo with a fixed pen) and attach it to an orthography rule. |
@@ -21,6 +22,8 @@ Everything entered in these forms is part of the same five data sets the app has
 
 - Sounds, word-form rules, sentence grammar and the pronoun table are sections of the single grammar document (`grammar_spec` collection, `grammar.seed.json`).
 - Letter shapes are stored on their orthography rule as an inline SVG (`ortho_rules` collection, `ortho_rules.seed.json`).
+
+Review progress is not stored separately: a word counts as approved once it is a hand-entered lexicon entry, a sentence once it is an unflagged corpus entry, and streaks are derived from the timestamps on those records.
 
 `tests/web.test.ts` covers the whole loop: form save, database, export to seed files, and rebuilding a database from those files. Without `MONGODB_URI` the app runs from the seed files in memory and saved changes do not survive a restart.
 

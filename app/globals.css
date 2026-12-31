@@ -906,3 +906,151 @@ button.cw-chip:hover:not(:disabled) {
 .cw-check-example:hover {
   text-decoration: underline;
 }
+
+/* ---------- Daily review ---------- */
+.cw-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.cw-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 8px;
+}
+
+.cw-stat-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.cw-stat-value {
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.cw-stat-value small {
+  font-size: 0.8rem;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.cw-stat-note {
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
+
+.cw-meter {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--colorNeutralBackground5);
+  overflow: hidden;
+}
+
+.cw-meter-fill {
+  height: 100%;
+  min-width: 2px;
+  border-radius: 4px;
+  background: var(--colorBrandBackground);
+}
+
+.cw-pos-breakdown {
+  margin-top: 12px;
+  font-size: 0.85rem;
+}
+
+.cw-pos-breakdown summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.cw-pos-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+}
+
+.cw-pos-table th {
+  text-align: left;
+  font-weight: 400;
+  padding: 3px 8px 3px 0;
+  white-space: nowrap;
+}
+
+.cw-pos-table td {
+  padding: 3px 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cw-day-progress {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.cw-review-card {
+  margin-top: 14px;
+  padding: 18px;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cw-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.cw-review-english {
+  font-size: 1.7rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.cw-review-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+}
+
+.cw-review-input {
+  font-size: 1.25rem;
+  padding: 8px 10px;
+}
+
+.cw-review-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 30px;
+}
+
+.cw-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.cw-review-done {
+  margin-top: 14px;
+  padding: 24px;
+  text-align: center;
+  border: 1px dashed var(--colorNeutralStroke1);
+  border-radius: 10px;
+}
