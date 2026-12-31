@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Badge,
   Button,
@@ -37,12 +37,18 @@ function roleClass(role: string): string {
 
 export function LiveTranslatorTab({
   orthoRules,
-  store
+  store,
+  request
 }: {
   orthoRules: OrthoRuleRow[];
   store: ConlangStore;
+  /** A sentence sent from another tab. A new object each time, so the same sentence can be sent twice. */
+  request?: { text: string } | null;
 }) {
   const [text, setText] = useState('Do you want the red ball?');
+  useEffect(() => {
+    if (request?.text) setText(request.text);
+  }, [request]);
   const [mood, setMood] = useState<'auto' | 'declarative' | 'interrogative' | 'subjunctive'>('auto');
   const [hoverTokenId, setHoverTokenId] = useState<string | null>(null);
 

@@ -4,6 +4,7 @@ import React from 'react';
 import { Card, Switch } from '@fluentui/react-components';
 import { resolveNounPhraseOrder } from '../core/grammar.js';
 import { SyntaxSchema, type GrammarSpec, type NpSlot, type PronounForm, type SyntaxSpec } from '../core/types.js';
+import { ParametersCard } from './ParametersCard';
 import { CommitInput, EditableGrid, Field, OrderList, SectionTitle, SelectInput, type GridColumn } from './forms';
 
 const CLAUSE_LABELS: Record<string, string> = {
@@ -91,6 +92,7 @@ export function GrammarTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <ParametersCard grammar={grammar} onChange={onChange} />
       <div className="cw-form-grid">
         <Card>
           <SectionTitle sub="The order of the main parts of a sentence. Recipients and adposition phrases follow the object unless you give them their own place.">

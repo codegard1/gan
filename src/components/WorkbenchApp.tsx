@@ -37,6 +37,8 @@ import { createStore } from '../core/store.js';
 import { useAppContext } from './FluentProviders';
 import { JsonMonacoEditor } from './JsonMonacoEditor';
 import { CorpusCheckCard } from './CorpusCheckCard';
+import { EnglishChecklistTab } from './EnglishChecklistTab';
+import { GlyphStudio, type GlyphSaveArgs } from './GlyphStudio';
 import { GrammarTab } from './GrammarTab';
 import { LiveTranslatorTab } from './LiveTranslatorTab';
 import { MorphologyTab } from './MorphologyTab';
@@ -55,7 +57,7 @@ import {
   type OrthoRuleRow
 } from './types';
 
-type TabKey = 'translator' | 'lexicon' | 'phonology' | 'ortho' | 'morphology' | 'grammar' | 'cypher' | 'corpus' | 'studio';
+type TabKey = 'translator' | 'checklist' | 'lexicon' | 'phonology' | 'ortho' | 'glyphs' | 'morphology' | 'grammar' | 'cypher' | 'corpus' | 'studio';
 
 const DOMAIN_FILENAMES: Record<JsonDomain, string> = {
   lexicon: 'lexicon.seed.json',
@@ -92,6 +94,7 @@ export function WorkbenchApp() {
   const [studioText, setStudioText] = useState('{}');
   const [grammarJson, setGrammarJson] = useState('{}');
   const [grammarDirty, setGrammarDirty] = useState(false);
+  const [translatorRequest, setTranslatorRequest] = useState<{ text: string } | null>(null);
   const grammarDirtyRef = useRef(false);
 
   // Forms state
@@ -241,6 +244,38 @@ export function WorkbenchApp() {
     grammarDirtyRef.current = true;
     setGrammarDirty(true);
   }, []);
+
+  const saveGlyph = async ({ ruleId, phonemicSeq, scriptSeq, glyphUrl }: GlyphSaveArgs): Promise<boolean> => {
+    try {
+      if (ruleId !== null) {
+        const rule = orthoRules.find(r => r.id === ruleId);
+        if (!rule) throw new Error('That orthography rule no longer exists');
+        await apiFetch(`/api/ortho-rules/${ruleId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            phonemicSeq: rule.phonemicSeq,
+            scriptSeq: rule.scriptSeq,
+            contextLeft: rule.contextLeft ?? null,
+            contextRight: rule.contextRight ?? null,
+            priority: rule.priority,
+            direction: rule.direction,
+            glyphUrl
+          })
+        });
+      } else {
+        await apiFetch('/api/ortho-rules', {
+          method: 'POST',
+          body: JSON.stringify({ phonemicSeq, scriptSeq, contextLeft: null, contextRight: null, priority: 100, direction: 'both', glyphUrl })
+        });
+      }
+      notify(glyphUrl ? `Saved the shape for "${phonemicSeq}"` : `Removed the shape for "${phonemicSeq}"`);
+      await refreshAll();
+      return true;
+    } catch (err) {
+      notify((err as Error).message, 'error');
+      return false;
+    }
+  };
 
   const saveGrammar = async () => {
     // Half-filled rows are kept on screen but left out of what is stored.
@@ -589,9 +624,11 @@ export function WorkbenchApp() {
       <div style={{ background: 'var(--colorNeutralBackground1)', borderBottom: '1px solid var(--colorNeutralStroke2)', padding: '0 20px', overflowX: 'auto' }}>
         <TabList selectedValue={tab} onTabSelect={(_, data) => setTab(data.value as TabKey)}>
           <Tab value="translator">Live Translator</Tab>
+          <Tab value="checklist">English checklist</Tab>
           <Tab value="lexicon">Lexicon ({lexicon.length})</Tab>
           <Tab value="phonology">Sounds</Tab>
           <Tab value="ortho">Orthography ({orthoRules.length})</Tab>
+          <Tab value="glyphs">Letter shapes</Tab>
           <Tab value="morphology">Word forms</Tab>
           <Tab value="grammar">Sentence grammar</Tab>
           <Tab value="cypher">Cypher ({cypherRules.length})</Tab>
@@ -602,7 +639,7 @@ export function WorkbenchApp() {
 
       <main style={{ maxWidth: 1320, width: '100%', margin: '0 auto', padding: 20, flex: 1 }}>
         {tab === 'translator' && (
-          <LiveTranslatorTab orthoRules={orthoRules} store={clientStore} />
+          <LiveTranslatorTab orthoRules={orthoRules} store={clientStore}  request={translatorRequest} />
         )}
 
         {tab === 'lexicon' && (
@@ -759,6 +796,24 @@ export function WorkbenchApp() {
           </div>
         )}
 
+        {tab === 'checklist' && (
+          <EnglishChecklistTab
+            store={clientStore}
+            featureAnalysis={grammar.morphology !== undefined}
+            onTry={sentence => { setTranslatorRequest({ text: sentence }); setTab('translator'); }}
+            onAddRule={() => setTab('morphology')}
+          />
+        )}
+
+        {tab === 'glyphs' && (
+          <GlyphStudio
+            orthoRules={orthoRules}
+            phonemes={grammar.phonology?.phonemes ?? []}
+            readOnly={readOnly}
+            onSave={saveGlyph}
+          />
+        )}
+
         {tab === 'cypher' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {!readOnly && (
@@ -837,6 +892,12 @@ export function WorkbenchApp() {
               {grammarDirty
                 ? 'You have unsaved changes. They already apply to the Live Translator in this browser tab.'
                 : 'Changes here apply to the Live Translator immediately and are stored when you save.'}
+              {' '}
+              <span className="cw-muted">
+                {meta?.backend === 'mongodb'
+                  ? 'Saving writes to the database; the scheduled export then commits it to data/seed in the repository.'
+                  : 'No database is connected: saved changes are held in memory and are lost when the server restarts.'}
+              </span>
             </Text>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               {grammarDirty && <Badge appearance="tint" color="warning">Unsaved</Badge>}

@@ -2,9 +2,53 @@
 
 A web-first, deterministic constructed language workbench for **Gan**, built with **Next.js 15**, **React 19**, **Fluent UI 2**, **Monaco Editor**, and **MongoDB**.
 
+## Describing the language
+
+The app's job is to account for what English does (endings, helper words, word order) and map each of those onto Gan. The language is described through forms, a piece at a time. Nothing is required up front, and anything not yet described is reported rather than guessed.
+
+| Tab | What goes there |
+| :--- | :--- |
+| **English checklist** | A catalogue of English constructions (past tense, dummy "do", plurals, questions, ...). Each row is translated live and marked *Mapped*, *Needs your rule*, or *Not recognised yet*. |
+| **Sounds** | Sound inventory, sound classes, syllable shapes, forbidden sequences, and ordered sound rules. Includes a tester and a lexicon conformance check. |
+| **Letter shapes** | Turn a photo of handwriting into a clean vector letter (automatic trace, or redraw over the photo with a fixed pen) and attach it to an orthography rule. |
+| **Word forms** | One rule per grammatical meaning (past, plural, negative, ...): prefix, suffix, circumfix, separate word, reduplication, or irregular replacement, with optional conditions and per-word exceptions. |
+| **Sentence grammar** | Clause and noun-phrase order, adpositions, possessors, question words, mood words, agreement, pronoun table. Starts with a **Parameters and universals** card. |
+| **Corpus** | Reference sentences double as a regression check: each is retranslated with the current rules and compared. |
+
+### Where the description is stored
+
+Everything entered in these forms is part of the same five data sets the app has always had, so it follows the same path: **Save** writes to MongoDB, and the scheduled export commits it to `data/seed/*.seed.json` in this repository.
+
+- Sounds, word-form rules, sentence grammar and the pronoun table are sections of the single grammar document (`grammar_spec` collection, `grammar.seed.json`).
+- Letter shapes are stored on their orthography rule as an inline SVG (`ortho_rules` collection, `ortho_rules.seed.json`).
+
+`tests/web.test.ts` covers the whole loop: form save, database, export to seed files, and rebuilding a database from those files. Without `MONGODB_URI` the app runs from the seed files in memory and saved changes do not survive a restart.
+
+### How a sentence is translated
+
+1. **Parse** the English and detect mood.
+2. **Analyse** endings and helper words into features (`walked` → `walk` + past; `did not see` → `see` + past + negative; `dogs` → `dog` + plural). Dummy words such as "do" are removed.
+3. **Reorder** phrases by the Sentence grammar settings.
+4. **Realise** each word: look up the stem, apply the Word forms rule for each feature, then apply sound rules at the joins (`ba+ef` → `bawef`). A feature with no rule is left out and listed under *Not yet covered*. An exact lexicon entry for an inflected English word (for example `wanted`) always wins over the rules.
+5. **Write** the result in the script.
+
+Feature analysis is active when the grammar has a `morphology` section (switch at the top of **Word forms**). Without it, the translator behaves as it did before these forms existed.
+
+### Pattern notation (sound rules, conditions)
+
+Patterns are regular expressions with three additions: `{Name}` is a sound class (`{C}` and `{V}` are built in), `+` is the join between a stem and an affix, and `#` is the edge of a word. A sound rule reads "*this* becomes *that* after *left* and before *right*"; an empty *this* inserts. Rules that mention `+` run first, while the joins are still visible. Rules scoped "across words" see `#w1#w2#`.
+
+### Parameters and universals
+
+The Sentence grammar settings are also shown as parameter values in the Principles and Parameters sense (basic order, head direction, null subject, question-word movement, copula), each with the translation step it switches. They are checked against Greenberg's implicational universals (1, 2, 3, 4, 9, 12, 17, 18, 20, 27). A mismatch is flagged as *unusual*, never as an error, with a one-click change where one exists.
+
+### Not handled yet
+
+Relative clauses, conditionals, "there is", dummy "it", passive "by" phrases, modal verbs as a class, "going to" future, "of" possession, coordinated noun phrases, reflexives, plural "you", noun classes or gender, infixes, and partial reduplication. These are listed in the English checklist and are translated word for word.
+
 ## Architecture
 
-- **Pure TypeScript core & engine** (`src/core/*`, `src/engine/translator.ts`): no SQLite or native database bindings. All linguistic modules run identically on the server and in the browser.
+- **Pure TypeScript core & engine** (`src/core/*`, `src/engine/*`): no SQLite or native database bindings. All linguistic modules run identically on the server and in the browser.
 - **Minimal Netlify Function usage**:
   - Initial page load makes **1 request**: `GET /api/bootstrap`.
   - **Live Translator**, **Orthography Encode/Decode**, **Cypher Preview**, **Consistency Checks**, and **Monaco JSON Zod/Regex Validation** all execute **100% client-side** with zero serverless function calls.

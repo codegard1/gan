@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +7,7 @@ import { evaluateAuth } from '../src/auth/netlify.js';
 import { InMemoryMongoDriver } from '../src/db/mongo.js';
 import { getRepository } from '../src/db/repository.js';
 import { handleApiRequest, type ApiServiceOptions } from '../src/server/api-service.js';
-import { importSeedsToMongo } from '../src/sync/mongo-sync.js';
+import { exportMongoToSeeds, importSeedsToMongo } from '../src/sync/mongo-sync.js';
 
 function writeTempSeeds(dir: string): void {
   writeFileSync(
@@ -302,6 +302,84 @@ describe('web API service (seed fallback + MongoDB + Netlify Identity auth)', ()
     });
     expect(importRes.status).toBe(200);
     expect((await driver.readSnapshot()).orthoRules).toHaveLength(1);
+  });
+
+  it('persists the language description end to end: form save -> MongoDB -> seed JSON in the repo -> reload', async () => {
+    const driver = new InMemoryMongoDriver();
+    await importSeedsToMongo({ seedDir, mongoDbName: 'test_db', driver });
+    server = createTestServer({
+      backend: 'mongodb',
+      mongoDriver: driver,
+      netlifySiteUrl: 'https://gan.netlify.app',
+      verifyJwt: async jwt => (jwt === 'editor-jwt' ? { email: 'chris@example.com', roles: ['editor'], provider: 'netlify-identity' as const } : null)
+    });
+    const base = await listen(server);
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer editor-jwt' };
+
+    // What the Sounds, Word forms and Sentence grammar forms send on Save.
+    const description = {
+      wordOrder: ['verb', 'subject', 'object'],
+      affixSlots: ['prefix', 'stem', 'suffix'],
+      agreementRules: [{ feature: 'number', targets: ['adjective'] }],
+      phonology: {
+        phonemes: [{ symbol: 'a', kind: 'vowel', ipa: 'a' }, { symbol: 'ts', kind: 'consonant', ipa: 't͡s' }],
+        classes: [{ name: 'N', members: ['n', 'm'] }],
+        syllableShapes: ['(C)V(C)'],
+        forbidden: [{ pattern: '{N}{N}', message: 'no double nasals' }],
+        stress: 'penultimate',
+        rules: [{ name: 'w-glide', target: '', replacement: 'w', left: 'a+', right: '{V}' }]
+      },
+      morphology: {
+        rules: [{ category: 'tense', value: 'past', appliesTo: ['verb'], realization: 'prefix', form: 'ba', lemmas: ['give'], notes: 'only "give" so far' }]
+      },
+      syntax: { nounPhraseOrder: ['article', 'noun', 'adjective', 'possessor'], possessorLinker: 'o', whPosition: 'in_situ', dropSubjectPronouns: true },
+      pronouns: [{ person: '2', number: 'pl', case: 'subject', form: 'aeh' }]
+    };
+    expect((await fetch(`${base}/api/grammar`, { method: 'PUT', headers, body: JSON.stringify(description) })).status).toBe(200);
+
+    // What the Letter shapes studio sends.
+    const glyphUrl = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M10 10L90 90"/></svg>').toString('base64')}`;
+    expect((await fetch(`${base}/api/ortho-rules`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ phonemicSeq: 'ts', scriptSeq: '\ue000', priority: 100, direction: 'both', glyphUrl })
+    })).status).toBe(201);
+
+    // 1. It is in the database.
+    const stored = (await driver.readSnapshot()).grammar!.spec;
+    expect(stored.phonology!.rules[0].name).toBe('w-glide');
+    expect(stored.morphology!.rules[0]).toMatchObject({ form: 'ba', lemmas: ['give'] });
+    expect(stored.syntax).toMatchObject({ possessorLinker: 'o', whPosition: 'in_situ', dropSubjectPronouns: true });
+    expect(stored.pronouns).toHaveLength(1);
+
+    // 2. The scheduled export writes it to the seed files that live in the repository.
+    const exportDir = mkdtempSync(join(tmpdir(), 'conlang-persist-'));
+    try {
+      await exportMongoToSeeds({ seedDir: exportDir, mongoDbName: 'test_db', driver });
+      const grammarOnDisk = JSON.parse(readFileSync(join(exportDir, 'grammar.seed.json'), 'utf8'));
+      expect(grammarOnDisk).toEqual(JSON.parse(JSON.stringify(stored)));
+      const orthoOnDisk = JSON.parse(readFileSync(join(exportDir, 'ortho_rules.seed.json'), 'utf8'));
+      expect(orthoOnDisk.find((r: any) => r.phonemicSeq === 'ts')).toMatchObject({ scriptSeq: '\ue000', glyphUrl });
+
+      // 3. Exporting again changes nothing, so the daily backup makes no spurious commits.
+      const again = await exportMongoToSeeds({ seedDir: exportDir, mongoDbName: 'test_db', dryRun: true, driver });
+      expect(again.domains.grammar.changed).toBe(false);
+      expect(again.domains.orthoRules).toMatchObject({ added: 0, removed: 0 });
+
+      // 4. A fresh database rebuilt from the repository files has the same language.
+      const rebuilt = new InMemoryMongoDriver();
+      await importSeedsToMongo({ seedDir: exportDir, mongoDbName: 'test_db', driver: rebuilt });
+      const snapshot = await rebuilt.readSnapshot();
+      expect(snapshot.grammar!.spec).toEqual(stored);
+      expect(snapshot.orthoRules.find(r => r.phonemicSeq === 'ts')!.glyphUrl).toBe(glyphUrl);
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true });
+    }
+
+    // 5. And it is what the app loads.
+    const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+    expect(boot.grammar.morphology.rules[0].form).toBe('ba');
+    expect(boot.orthoRules.some((r: any) => r.glyphUrl === glyphUrl)).toBe(true);
   });
 
   it('evaluates Netlify Identity JWTs cleanly via evaluateAuth', async () => {
