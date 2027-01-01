@@ -25,6 +25,8 @@ export type StoredCorpusEntry = {
   needsReview: boolean;
   reviewReason: string | null;
   createdAt: string;
+  /** When the entry was last saved. Absent until it is first edited or approved. */
+  updatedAt?: string;
 };
 
 export type StoreSnapshot = {

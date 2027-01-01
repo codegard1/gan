@@ -52,6 +52,7 @@ export type MongoCorpusDoc = {
   needsReview: boolean;
   reviewReason: string | null;
   createdAt: string;
+  updatedAt?: string;
 };
 
 export type MongoSyncMetaDoc = {

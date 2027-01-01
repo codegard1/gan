@@ -46,16 +46,19 @@ export function resolvePhonology(spec: PhonologySpec | undefined | null): Resolv
   const cached = resolvedCache.get(source);
   if (cached) return cached;
 
-  const inventory = [...source.phonemes].sort((a, b) => b.symbol.length - a.symbol.length);
+  // A row that is still being typed has no symbol yet. An empty symbol would match
+  // everywhere without consuming anything, so it must never reach the matcher.
+  const phonemes = source.phonemes.filter(p => p.symbol.length > 0);
+  const inventory = [...phonemes].sort((a, b) => b.symbol.length - a.symbol.length);
   const bySymbol = new Map<string, Phoneme>();
-  for (const p of source.phonemes) {
+  for (const p of phonemes) {
     if (!bySymbol.has(p.symbol)) bySymbol.set(p.symbol, p);
   }
   const classes = new Map<string, string[]>();
-  classes.set('C', source.phonemes.filter(p => p.kind === 'consonant').map(p => p.symbol));
-  classes.set('V', source.phonemes.filter(p => p.kind === 'vowel').map(p => p.symbol));
+  classes.set('C', phonemes.filter(p => p.kind === 'consonant').map(p => p.symbol));
+  classes.set('V', phonemes.filter(p => p.kind === 'vowel').map(p => p.symbol));
   for (const cls of source.classes) {
-    classes.set(cls.name, [...cls.members]);
+    if (cls.name) classes.set(cls.name, cls.members.filter(m => m.length > 0));
   }
   const shapes = source.syllableShapes.flatMap(shape => expandShape(shape));
   const resolved: ResolvedPhonology = { spec: source, inventory, bySymbol, classes, shapes };
@@ -154,7 +157,7 @@ export function expandShape(shape: string): string[][] {
 export function segmentWord(word: string, ph: ResolvedPhonology): Segment[] {
   const segments: Segment[] = [];
   for (let i = 0; i < word.length;) {
-    const match = ph.inventory.find(p => word.startsWith(p.symbol, i));
+    const match = ph.inventory.find(p => p.symbol.length > 0 && word.startsWith(p.symbol, i));
     if (match) {
       segments.push({ text: match.symbol, phoneme: match });
       i += match.symbol.length;
@@ -245,6 +248,7 @@ export function checkPhonotactics(text: string, ph: ResolvedPhonology): Phonolog
       });
     }
     for (const constraint of ph.spec.forbidden) {
+      if (!constraint.pattern.trim()) continue;
       try {
         if (new RegExp(compilePattern(constraint.pattern, ph), 'u').test(`#${core}#`)) {
           issues.push({
@@ -290,6 +294,11 @@ function ruleRegex(rule: SoundRule, ph: ResolvedPhonology): RegExp {
   const right = rule.right ? `(?=${compilePattern(rule.right, ph)})` : '';
   if (!target && !left && !right) throw new Error('A rule needs a target or a context');
   return new RegExp(`${left}${target}${right}`, 'gu');
+}
+
+/** A row that has been added but not filled in yet. */
+function isBlankRule(rule: SoundRule): boolean {
+  return !rule.target && !rule.left && !rule.right;
 }
 
 function mentionsBoundary(rule: SoundRule): boolean {
@@ -343,7 +352,7 @@ export function applyWordRules(
   const errors: string[] = [];
   const rules = ph.spec.rules
     .map((rule, ruleIndex) => ({ rule, ruleIndex }))
-    .filter(r => r.rule.enabled && r.rule.scope === 'word');
+    .filter(r => r.rule.enabled && r.rule.scope === 'word' && !isBlankRule(r.rule));
   if (rules.length === 0) return { output: parts.join(''), steps, errors };
 
   const strip = (text: string) => text.replace(/^#|#$/g, '');
@@ -364,7 +373,7 @@ export function applyPhraseRules(
   const plain = words.join(' ');
   const rules = ph.spec.rules
     .map((rule, ruleIndex) => ({ rule, ruleIndex }))
-    .filter(r => r.rule.enabled && r.rule.scope === 'phrase');
+    .filter(r => r.rule.enabled && r.rule.scope === 'phrase' && !isBlankRule(r.rule));
   if (rules.length === 0 || words.length === 0) return { output: plain, steps, errors };
   const toPlain = (text: string) => text.replace(/^#|#$/g, '').replace(/#/g, ' ');
   const result = runRules(`#${words.join('#')}#`, rules, ph, steps, errors, toPlain);
@@ -399,6 +408,6 @@ export function analyseInventoryCoverage(forms: string[], ph: ResolvedPhonology)
     unknownSegments: [...unknown.entries()]
       .map(([segment, v]) => ({ segment, count: v.count, example: v.example }))
       .sort((a, b) => b.count - a.count),
-    unusedPhonemes: ph.spec.phonemes.map(p => p.symbol).filter(sym => !used.has(sym))
+    unusedPhonemes: ph.spec.phonemes.map(p => p.symbol).filter(sym => sym.length > 0 && !used.has(sym))
   };
 }

@@ -267,6 +267,8 @@ export const MorphRuleSchema = z.object({
 export type MorphRule = z.output<typeof MorphRuleSchema>;
 
 export const MorphologySchema = z.object({
+  /** Set to false to pause feature analysis while keeping the rules. Absent means on. */
+  enabled: z.boolean().optional(),
   lemmatizeInflections: z.boolean().default(true),
   rules: z.array(MorphRuleSchema).default([])
 });

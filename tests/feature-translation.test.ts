@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { getGrammarSpec, saveGrammarSpec } from '../src/core/grammar.js';
-import { realizeWord } from '../src/core/morphology.js';
+import { getGrammarSpec, isFeatureAnalysisOn, saveGrammarSpec } from '../src/core/grammar.js';
+import { realizeWord, testCondition } from '../src/core/morphology.js';
 import { resolvePhonology } from '../src/core/phonology.js';
 import { seedStore } from '../src/core/seeds.js';
 import { createStore, type ConlangStore } from '../src/core/store.js';
@@ -160,5 +160,95 @@ describe('feature-based translation', () => {
     const report = checkCorpus(store);
     expect(report.checked).toBeGreaterThan(0);
     expect(report.rows.filter(r => !r.pass)).toEqual([]);
+  });
+
+  const CLAUSE_RULES = [
+    { category: 'polarity', value: 'negative', appliesTo: ['verb', 'copula'], realization: 'particle_clause_initial', form: 'nu' },
+    { category: 'tense', value: 'past', appliesTo: ['verb', 'copula'], realization: 'particle_before', form: 'ba' }
+  ];
+
+  it('keeps tense and negation on "is/was" when the sentence also has a verb', () => {
+    configure(store, { morphology: { rules: CLAUSE_RULES } });
+    expect(say('I see the dog and the ball is not red', store).interlinearGloss).toBe('see I the dog and NEG the ball red');
+    expect(say('She was not happy to see me', store).interlinearGloss).toBe('NEG she PST happy see me');
+    expect(say('I think the ball is not red', store).interlinearGloss).toBe('think I NEG the ball red');
+    expect(say('The ball is red and I see it', store).interlinearGloss).toBe('the ball red and see I it');
+    // Sentences with one predicate are unchanged.
+    expect(say('The ball is not red', store).phonemic).toBe('nu se kerr rab');
+    expect(say('I did not see the dog', store).phonemic).toBe('nu ba zaa a se pos');
+  });
+
+  it('only leaves out personal pronouns when subjects may be dropped', () => {
+    configure(store, { morphology: { rules: [] }, syntax: { dropSubjectPronouns: true } });
+    expect(say('I see the dog', store).interlinearGloss).toBe('see the dog');
+    expect(say('Who sees the dog?', store).interlinearGloss).toContain('who');
+    expect(say('This is my friend', store).interlinearGloss).toBe('this my friend');
+  });
+
+  it('does not read a noun compound as recipient plus thing given', () => {
+    configure(store, {
+      morphology: { rules: [{ category: 'case', value: 'indirect', appliesTo: ['noun'], realization: 'suffix', form: 'DAT' }] }
+    });
+    expect(say('I see the apple tree', store).interlinearGloss).toBe('see I the apple tree');
+    expect(say('I want ice cream', store).interlinearGloss).toBe('want I ice cream');
+    expect(say('Give the man the ball', store).interlinearGloss).toBe('give the man-DAT the ball');
+    expect(say('Give me the ball', store).layer3.activeRules).toContain('Two objects: recipient + thing given');
+  });
+
+  it('picks reflexive, possessive and recipient forms from the pronoun table', () => {
+    configure(store, {
+      morphology: { rules: [] },
+      pronouns: [
+        { person: '1', number: 'sg', case: 'subject', form: 'na' },
+        { person: '1', number: 'sg', case: 'object', form: 'ne' },
+        { person: '1', number: 'sg', case: 'reflexive', form: 'nez' },
+        { person: '1', number: 'sg', case: 'possessor', form: 'nem' }
+      ]
+    });
+    expect(say('I see myself', store).phonemic).toBe('zaa na nez');
+    expect(say('Give me the ball', store).phonemic).toBe('ef ne se kerr');
+    expect(say('The dog is with me', store).phonemic).toBe('se pos go ne');
+    expect(say('I see my dog', store).phonemic).toBe('zaa na nem pos');
+  });
+
+  it('applies a possessor rule for pronouns to "my" and a noun rule to "the man\'s"', () => {
+    configure(store, {
+      morphology: { rules: [{ category: 'case', value: 'possessor', appliesTo: ['pronoun', 'noun'], realization: 'suffix', form: 'GEN' }] }
+    });
+    const mine = say('I see my dog', store);
+    expect(mine.interlinearGloss).toBe('see I my-GEN dog');
+    expect(mine.unmarkedFeatures).toEqual([]);
+    expect(say("I see the man's dog", store).interlinearGloss).toBe('see I the man-GEN dog');
+  });
+
+  it('accepts "#" as the word edge in a rule condition', () => {
+    configure(store, {
+      phonology: { phonemes: [{ symbol: 'p', kind: 'consonant' }, { symbol: 's', kind: 'consonant' }, { symbol: 'o', kind: 'vowel' }] },
+      morphology: {
+        rules: [
+          { category: 'number', value: 'plural', appliesTo: ['noun'], realization: 'suffix', form: 'ta', condition: '{C}#', priority: 1 },
+          { category: 'number', value: 'plural', appliesTo: ['noun'], realization: 'suffix', form: 'ka' }
+        ]
+      }
+    });
+    expect(say('I see the dogs', store).phonemic).toBe('zaa a se posta');
+    const ph = resolvePhonology(getGrammarSpec(store).phonology);
+    expect(testCondition('#{C}', 'pos', ph)).toBe(true);
+    expect(testCondition('{V}$', 'pos', ph)).toBe(false);
+    expect(testCondition('[^o]$', 'pos', ph)).toBe(true);
+  });
+
+  it('pauses feature analysis without losing the rules', () => {
+    configure(store, {
+      morphology: { enabled: false, rules: [{ category: 'tense', value: 'future', appliesTo: ['verb'], realization: 'suffix', form: 'ti' }] }
+    });
+    expect(isFeatureAnalysisOn(getGrammarSpec(store))).toBe(false);
+    expect(say('We will go', store).interlinearGloss).toBe('will go we');
+    expect(getGrammarSpec(store).morphology?.rules).toHaveLength(1);
+
+    const { enabled: _enabled, ...rest } = getGrammarSpec(store).morphology!;
+    configure(store, { morphology: rest });
+    expect(isFeatureAnalysisOn(getGrammarSpec(store))).toBe(true);
+    expect(say('I will see the dog', store).phonemic).toBe('zaati a se pos');
   });
 });

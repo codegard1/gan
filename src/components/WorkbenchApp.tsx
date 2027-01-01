@@ -32,6 +32,8 @@ import {
   WeatherMoonRegular,
   WeatherSunnyRegular
 } from '@fluentui/react-icons';
+import { evaluateCorpusEntry } from '../core/corpus.js';
+import { isFeatureAnalysisOn } from '../core/grammar.js';
 import { checkLexiconConsistency } from '../core/orthography.js';
 import { createStore } from '../core/store.js';
 import { useAppContext } from './FluentProviders';
@@ -272,16 +274,26 @@ export function WorkbenchApp() {
   const approveSentence = async ({ corpusId, english, phonemic, gloss }: { corpusId: number | null; english: string; phonemic: string; gloss: string | null }): Promise<boolean> => {
     try {
       const existing = corpusId !== null ? corpus.find(c => c.id === corpusId) : undefined;
+      const sameText = (a: string | null | undefined, b: string) => (a ?? '').trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
+      const unchanged = Boolean(existing) && sameText(existing!.phonemic, phonemic);
+      const entry = {
+        english,
+        phonemic,
+        // The stored script and gloss describe the stored form: keep them only while it is unchanged.
+        rawScript: unchanged ? existing?.rawScript ?? null : null,
+        interlinearGloss: gloss ?? (unchanged ? existing?.interlinearGloss ?? null : null),
+        needsReview: false,
+        reviewReason: null
+      };
+      // A stored script that disagrees with the sentence would flag it again as soon as it is saved.
+      const check = evaluateCorpusEntry(entry, clientStore);
+      if (check.needsReview) {
+        notify(`Not approved: ${check.reviewReason ?? 'the entry still needs review'}. Correct its script on the Corpus tab first.`, 'error');
+        return false;
+      }
       await apiFetch(corpusId !== null ? `/api/corpus/${corpusId}` : '/api/corpus', {
         method: corpusId !== null ? 'PUT' : 'POST',
-        body: JSON.stringify({
-          english,
-          phonemic,
-          rawScript: null,
-          interlinearGloss: gloss ?? existing?.interlinearGloss ?? null,
-          needsReview: false,
-          reviewReason: null
-        })
+        body: JSON.stringify(entry)
       });
       await refreshAll();
       return true;
@@ -867,7 +879,7 @@ export function WorkbenchApp() {
         {tab === 'checklist' && (
           <EnglishChecklistTab
             store={clientStore}
-            featureAnalysis={grammar.morphology !== undefined}
+            featureAnalysis={isFeatureAnalysisOn(grammar)}
             onTry={sentence => { setTranslatorRequest({ text: sentence }); setTab('translator'); }}
             onAddRule={() => setTab('morphology')}
           />
@@ -1120,7 +1132,8 @@ export function WorkbenchApp() {
                       body: JSON.stringify({ domain: studioDomain, content })
                     });
                     notify(`Applied ${res.applied} record(s) to ${studioDomain}`);
-                    await refreshAll();
+                    // An imported grammar replaces whatever was still unsaved in the forms.
+                    await refreshAll({ discardGrammarEdits: studioDomain === 'grammar' });
                   } catch (err) { notify((err as Error).message, 'error'); }
                 }}
               />

@@ -36,7 +36,7 @@ export type ResolvedGrammarConfig = {
     comparativePrefix: string;
     superlativePrefix: string;
   };
-  /** True once a morphology section exists: English inflection is analysed into features. */
+  /** True once a morphology section exists and is not paused: English inflection is analysed into features. */
   featureAnalysis: boolean;
   morphology: MorphologySpec;
   phonology: ResolvedPhonology;
@@ -88,6 +88,11 @@ export const defaultGrammarSpec: GrammarSpec = {
   }
 };
 
+/** Feature analysis is on when a Word forms section exists and has not been paused. */
+export function isFeatureAnalysisOn(spec: Pick<GrammarSpec, 'morphology'>): boolean {
+  return spec.morphology !== undefined && spec.morphology.enabled !== false;
+}
+
 export function resolveGrammarConfig(spec: GrammarSpec): ResolvedGrammarConfig {
   return {
     wordOrder: spec.wordOrder,
@@ -112,7 +117,7 @@ export function resolveGrammarConfig(spec: GrammarSpec): ResolvedGrammarConfig {
       comparativePrefix: spec.degree?.comparativePrefix ?? 'tso-',
       superlativePrefix: spec.degree?.superlativePrefix ?? 'tsola-'
     },
-    featureAnalysis: spec.morphology !== undefined,
+    featureAnalysis: isFeatureAnalysisOn(spec),
     morphology: spec.morphology ?? EMPTY_MORPHOLOGY,
     phonology: resolvePhonology(spec.phonology),
     syntax: spec.syntax ?? SyntaxSchema.parse({}),

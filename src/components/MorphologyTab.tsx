@@ -5,6 +5,7 @@ import { Badge, Button, Card, Switch, Text } from '@fluentui/react-components';
 import { AddRegular, ArrowDownRegular, ArrowUpRegular, CopyRegular, DeleteRegular } from '@fluentui/react-icons';
 import { generateForm } from '../core/cypher.js';
 import { queryLexiconEntry } from '../core/lexicon.js';
+import { isFeatureAnalysisOn } from '../core/grammar.js';
 import { EMPTY_MORPHOLOGY, featureLabel, realizeWord } from '../core/morphology.js';
 import { encodeFast } from '../core/orthography.js';
 import { resolvePhonology, validatePattern } from '../core/phonology.js';
@@ -87,7 +88,7 @@ export function MorphologyTab({
   corpus: CorpusRow[];
   orthoRules: OrthoRuleRow[];
 }) {
-  const active = grammar.morphology !== undefined;
+  const active = isFeatureAnalysisOn(grammar);
   const spec: MorphologySpec = grammar.morphology ?? EMPTY_MORPHOLOGY;
   const ph = useMemo(() => resolvePhonology(grammar.phonology), [grammar.phonology]);
   const [selected, setSelected] = useState(0);
@@ -168,7 +169,11 @@ export function MorphologyTab({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
           <Switch
             checked={active}
-            onChange={(_, d) => onChange(d.checked ? { ...grammar, morphology: spec } : { ...grammar, morphology: undefined })}
+            onChange={(_, d) => {
+              // Switching off pauses the analysis; the rules stay where they are.
+              const { enabled: _enabled, ...rest } = spec;
+              onChange({ ...grammar, morphology: d.checked ? rest : { ...rest, enabled: false } });
+            }}
             label="Analyse English grammar into features"
           />
           {active && (
@@ -181,7 +186,7 @@ export function MorphologyTab({
         </div>
         {!active && (
           <Text size={200} className="cw-help" style={{ display: 'block', marginTop: 8 }}>
-            Off: the translator keeps its original behaviour and English endings are passed through the cypher unchanged. Turn this on, or add a rule, to start using the forms on this page.
+            Off: the translator keeps its original behaviour and English endings are passed through the cypher unchanged. {spec.rules.length > 0 ? `Your ${spec.rules.length} rule${spec.rules.length === 1 ? ' is' : 's are'} kept; turn this on to use them again.` : 'Turn this on to start using the forms on this page.'}
           </Text>
         )}
       </Card>

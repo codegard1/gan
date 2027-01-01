@@ -59,6 +59,8 @@ export type ParsedToken = {
   npRole?: 'demonstrative' | 'possessor' | 'numeral' | 'wh';
   /** A position with no word of its own (omitted copula) that can still host particles. */
   zero?: boolean;
+  /** Stands where an English "is/was" was read; removed again before word order is applied. */
+  copulaMarker?: boolean;
   /** Literal target-language form supplied by the grammar (linkers). */
   literal?: string;
 };
@@ -491,6 +493,16 @@ const NP_SLOT_SUFFIX: Record<NpSlot, string> = {
   noun: 'noun'
 };
 
+/** The part of speech a word counts as when Word forms rules are chosen for it. */
+function rulePos(tok: ParsedToken): string {
+  if (tok.pos === 'degree') return 'adjective';
+  // "my", "your", "their" stand in the article position in English but are pronouns.
+  if (tok.npRole === 'possessor' && POSSESSIVE_DETERMINERS.has(tok.normalized)) return 'pronoun';
+  return tok.pos;
+}
+
+const CLAUSE_LINKERS = new Set(['when', 'while', 'if', 'because', 'although', 'though', 'since', 'before', 'after', 'until', 'unless', 'that', 'so']);
+
 function caseOfSlot(slot: string | undefined): 'subject' | 'object' | 'indirect' | 'oblique' | 'possessor' | null {
   if (!slot) return null;
   if (slot.includes('.poss')) return 'possessor';
@@ -606,7 +618,7 @@ function orderNp(
     ...caseFeature('noun'),
     ...(definiteness ? optionalFeature(grammar, 'definiteness', definiteness, 'noun', 'syntax') : [])
   ]));
-  buckets.possessor = buckets.possessor.map(p => withFeatures(p, optionalFeature(grammar, 'case', 'possessor', 'pronoun', 'syntax')));
+  buckets.possessor = buckets.possessor.map(p => withFeatures(p, optionalFeature(grammar, 'case', 'possessor', rulePos(p), 'syntax')));
 
   // Agreement: copy the head noun's features onto its modifiers.
   const head = buckets.noun[buckets.noun.length - 1];
@@ -733,8 +745,14 @@ function reorderSingleClause(
   });
 
   const copulaTag = mood === 'interrogative' ? '[INT]' : mood === 'subjunctive' ? '[SUBJ]' : '[DECL]';
-  const dropSubject = (subjectRaw: ParsedToken[]) =>
-    grammar.syntax.dropSubjectPronouns && subjectRaw.length === 1 && subjectRaw[0].pos === 'pronoun';
+  // Only personal pronouns can be left out: "who", "what", "this" and "that" carry meaning of their own.
+  const dropSubject = (subjectRaw: ParsedToken[]) => {
+    if (!grammar.syntax.dropSubjectPronouns || subjectRaw.length !== 1) return false;
+    const tok = subjectRaw[0];
+    if (tok.pos !== 'pronoun' || tok.npRole) return false;
+    const pf = pronounFeatures(tok.normalized);
+    return Boolean(pf) && (pf!.inherentCase === 'subject' || pf!.inherentCase === null);
+  };
   const hostFeatures = (subjectRaw: ParsedToken[], pos: 'verb' | 'copula'): Feature[] => {
     const features: Feature[] = [];
     const agreement = subjectAgreement(subjectRaw);
@@ -837,7 +855,17 @@ function reorderSingleClause(
       phrases.push(np);
       oi = next;
     }
-    if (phrases.length >= 2 && !phrases.some(p => p.some(t => t.pos === 'conjunction'))) {
+    // A noun compound ("apple tree", "ice cream") also reads as two phrases, so a recipient is
+    // only assumed when it is a pronoun or when the second phrase opens with its own determiner.
+    const startsOwnPhrase = (p: ParsedToken[]) =>
+      p[0].pos === 'article' || p[0].pos === 'pronoun' || Boolean(p[0].npRole);
+    const isRecipientPronoun = (p: ParsedToken[]) =>
+      p.length === 1 && p[0].pos === 'pronoun' && !p[0].npRole && pronounFeatures(p[0].normalized) !== null;
+    if (
+      phrases.length >= 2 &&
+      !phrases.some(p => p.some(t => t.pos === 'conjunction')) &&
+      (isRecipientPronoun(phrases[0]) || startsOwnPhrase(phrases[1]))
+    ) {
       indirectRaw = phrases[0];
       objectRaw = phrases.slice(1).flat();
       activeRules.add('Two objects: recipient + thing given');
@@ -876,11 +904,16 @@ function reorderSingleClause(
   const trailingAdverbs = grammar.modifiers.adverbPosition === 'clause_final' ? allAdverbs : [];
 
   const copulaText = includeCopula ? grammar.moodCopulas[mood] : null;
-  const copulaToken = copulaText
+  let copulaToken: ParsedToken | null = copulaText
     ? makeParticle(copulaId, copulaText, 'copula', 'copula', `${mood} copula ${copulaTag} = "${copulaText}"`)
     : null;
+  // An "is/was" that could not be given a clause of its own must not lose its tense or negation.
+  if (!copulaToken && copulaFeatures.length > 0) {
+    copulaToken = { ...makeParticle(copulaId, '∅', 'copula', 'copula', 'omitted copula (carries features only)'), zero: true };
+  }
+  if (copulaToken) copulaToken = withFeatures(copulaToken, copulaFeatures);
 
-  if (copulaToken) {
+  if (copulaText) {
     activeRules.add(`Mood copula (${mood}): "${copulaText}"`);
   } else if (includeCopula && mood === 'declarative') {
     activeRules.add('Declarative copula omitted');
@@ -924,13 +957,24 @@ function pickPronounForm(
 ): PronounForm | null {
   const pf = pronounFeatures(word);
   if (!pf || paradigm.length === 0) return null;
-  const targetCase = wantedCase ?? pf.inherentCase;
+  // Cases to try, most wanted first. What the English word itself says ("myself", "my") comes
+  // before its position; a recipient or the object of a preposition falls back to the object form.
+  const wanted: string[] = [];
+  const want = (value: string | null | undefined) => {
+    if (value && !wanted.includes(value)) wanted.push(value);
+  };
+  if (pf.inherentCase === 'reflexive' || pf.inherentCase === 'possessor') want(pf.inherentCase);
+  want(wantedCase === 'indirect' ? null : wantedCase);
+  if (wantedCase === 'indirect' || wantedCase === 'oblique' || pf.inherentCase === 'reflexive') want('object');
+  want(pf.inherentCase);
+
   let best: { form: PronounForm; score: number } | null = null;
   for (const form of paradigm) {
     if (form.person !== pf.person || form.number !== pf.number) continue;
     if (form.gender !== 'any' && form.gender !== pf.gender) continue;
-    if (form.case !== 'any' && form.case !== targetCase) continue;
-    const score = (form.case !== 'any' ? 2 : 0) + (form.gender !== 'any' ? 1 : 0);
+    const rank = form.case === 'any' ? wanted.length : wanted.indexOf(form.case);
+    if (rank === -1) continue;
+    const score = (wanted.length - rank) * 2 + (form.gender !== 'any' ? 1 : 0);
     if (!best || score > best.score) best = { form, score };
   }
   return best?.form ?? null;
@@ -1217,6 +1261,8 @@ export function translateSentence(
       });
       isCopular = true;
       copulaFeatures = [...copulaFeatures, ...(tok.features ?? [])];
+      // Keep its place so the clause it belongs to can be found when the sentence is divided.
+      if (featureMode) layer2Tokens.push({ ...tok, pos: 'copula', copulaMarker: true });
       continue;
     }
 
@@ -1341,14 +1387,15 @@ export function translateSentence(
   }
 
   // Layer 3: Split coordinate clauses on conjunctions (and/but/or) when both sides contain verbs
+  const isPredicateHead = (t: ParsedToken) => t.pos === 'verb' || Boolean(t.copulaMarker);
   const activeRules = new Set<string>();
   const clauses: { tokens: ParsedToken[]; conj?: ParsedToken }[] = [];
   let cur: ParsedToken[] = [];
   for (let i = 0; i < layer2Tokens.length; i++) {
     const tok = layer2Tokens[i];
     if (tok.pos === 'conjunction') {
-      const rightHasVerb = layer2Tokens.slice(i + 1).some(t => t.pos === 'verb');
-      const leftHasVerb = cur.some(t => t.pos === 'verb');
+      const rightHasVerb = layer2Tokens.slice(i + 1).some(isPredicateHead);
+      const leftHasVerb = cur.some(isPredicateHead);
       if (leftHasVerb && rightHasVerb) {
         clauses.push({ tokens: cur, conj: { ...tok, slot: 'conj' } });
         cur = [];
@@ -1359,6 +1406,43 @@ export function translateSentence(
     cur.push(tok);
   }
   clauses.push({ tokens: cur });
+
+  // A clause that holds both "is/was" and a verb is really two: "she was not happy | to see me",
+  // "I think | the ball is red". Divide it so tense and negation stay with the right one.
+  for (let c = 0; c < clauses.length; c++) {
+    const toks = clauses[c].tokens;
+    const markerAt = toks.findIndex(t => t.copulaMarker);
+    if (markerAt === -1) continue;
+    let cut = -1;
+    const verbAfter = toks.findIndex((t, k) => k > markerAt && t.pos === 'verb');
+    if (verbAfter !== -1) {
+      cut = verbAfter;
+      // "the dog is happy when I see it": the later verb brings its own subject along.
+      if (verbAfter - 1 > markerAt + 1 && toks[verbAfter - 1].pos === 'pronoun') {
+        cut = verbAfter - 1;
+      } else if (toks[verbAfter - 1].pos === 'noun') {
+        let start = verbAfter - 1;
+        while (start > markerAt + 1 && ['noun', 'adjective', 'degree'].includes(toks[start].pos)) start -= 1;
+        if (start > markerAt + 1 && toks[start].pos === 'article') cut = start;
+      }
+      // The linking word ("when", "because") belongs with the clause it introduces.
+      if (cut - 1 > markerAt + 1 && CLAUSE_LINKERS.has(toks[cut - 1].normalized)) cut -= 1;
+    } else if (toks.some((t, k) => k < markerAt && t.pos === 'verb')) {
+      // Walk back over the subject of "is": a pronoun, or article + adjectives + noun.
+      let start = markerAt;
+      if (start > 0 && toks[start - 1].pos === 'pronoun') {
+        start -= 1;
+      } else {
+        while (start > 0 && ['noun', 'adjective', 'degree', 'article'].includes(toks[start - 1].pos)) start -= 1;
+      }
+      if (start < markerAt && toks.slice(0, start).some(t => t.pos === 'verb')) cut = start;
+    }
+    if (cut <= 0) continue;
+    const conj = clauses[c].conj;
+    clauses.splice(c, 1, { tokens: toks.slice(0, cut) }, { tokens: toks.slice(cut), conj });
+    activeRules.add('Clause divided at "is/was"');
+    c -= 1;
+  }
 
   // Question word left in place: put it back where an object or adverb would sit.
   const whPosition = grammar.syntax.whPosition;
@@ -1381,12 +1465,14 @@ export function translateSentence(
 
   const reordered: ParsedToken[] = [];
   clauses.forEach((clause, idx) => {
-    const ordered = reorderSingleClause(clause.tokens, grammar, activeRules, {
+    // In feature mode each "is/was" left a marker in its own clause; take it out again here.
+    const markers = clause.tokens.filter(t => t.copulaMarker);
+    const ordered = reorderSingleClause(clause.tokens.filter(t => !t.copulaMarker), grammar, activeRules, {
       mood,
       includeCopula: idx === 0 && !(hasWh && !grammar.syntax.moodParticleInWhQuestions),
       copulaId: idx === 0 ? 'copula' : `copula-${idx + 1}`,
-      isCopular,
-      copulaFeatures: idx === 0 ? copulaFeatures : []
+      isCopular: featureMode ? markers.length > 0 : isCopular,
+      copulaFeatures: featureMode ? markers.flatMap(t => t.features ?? []) : []
     });
     if (idx === 0 && whToken) {
       const whTagged = { ...whToken, slot: 'wh' };
@@ -1511,7 +1597,7 @@ export function translateSentence(
     const active = features.filter(f => !absorbed.includes(f));
     const real = realizeWord({
       stem: tok.zero ? null : base.basePhonemic,
-      pos: tok.pos === 'degree' ? 'adjective' : tok.pos,
+      pos: rulePos(tok),
       lemma: tok.englishLemma ?? tok.lookupGloss,
       features: active,
       absorbed,
@@ -1526,7 +1612,7 @@ export function translateSentence(
 
     for (const outcome of real.outcomes) {
       if (outcome.status === 'unmarked' || outcome.status === 'no_host') {
-        unmarked.add(`${outcome.feature.category}=${outcome.feature.value} on ${tok.pos}`);
+        unmarked.add(`${outcome.feature.category}=${outcome.feature.value} on ${rulePos(tok)}`);
       }
     }
 
@@ -1714,7 +1800,7 @@ export function translateSentence(
     },
     layer2: {
       events,
-      tokens: layer2Tokens
+      tokens: layer2Tokens.filter(t => !t.copulaMarker)
     },
     layer3: {
       activeRules: [...activeRules],

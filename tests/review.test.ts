@@ -61,4 +61,15 @@ describe('daily review', () => {
     expect(nextMilestone(3000, 3018)).toEqual({ target: 3018, remaining: 18 });
     expect(nextMilestone(3018, 3018)).toBeNull();
   });
+
+  it('counts a sentence on the day it was approved, not the day it was added', () => {
+    const corpus = [
+      { id: 1, english: 'a', phonemic: 'x', needsReview: false, createdAt: '2026-03-01T08:00:00.000Z', updatedAt: '2026-03-09T09:00:00.000Z' },
+      { id: 2, english: 'b', phonemic: 'y', needsReview: false, createdAt: '2026-03-01T08:05:00.000Z', updatedAt: '2026-03-09T09:01:00.000Z' },
+      { id: 3, english: 'c', phonemic: 'z', needsReview: true, createdAt: '2026-03-01T08:10:00.000Z' }
+    ];
+    const stats = progressStats([], corpus, { now: '2026-03-09T12:00:00.000Z', goal: 2, dayOf: day });
+    expect(stats.today.sentences).toBe(2);
+    expect(stats.streak.current).toBe(1);
+  });
 });

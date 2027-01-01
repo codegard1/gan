@@ -8,6 +8,7 @@ import {
   resolvePhonology,
   segmentWord,
   syllabify,
+  testPattern,
   toIpa
 } from '../src/core/phonology.js';
 import { PhonologySchema } from '../src/core/types.js';
@@ -93,5 +94,24 @@ describe('phonology', () => {
     const res = applyWordRules(['a'], broken);
     expect(res.output).toBe('a');
     expect(res.errors[0]).toContain('Unknown phoneme class');
+  });
+
+  it('ignores rows that are still empty instead of hanging on them', () => {
+    // "Add sound" puts a row with no symbol into the live grammar before anything is typed.
+    const draft = resolvePhonology({
+      phonemes: [{ symbol: '', ipa: null, kind: 'consonant', notes: null }, { symbol: 'k', ipa: null, kind: 'consonant', notes: null }],
+      classes: [{ name: 'N', members: ['', 'k'] }],
+      syllableShapes: [],
+      forbidden: [{ pattern: '', message: null }],
+      rules: [{ name: '', target: null, replacement: 'x', left: null, right: null, scope: 'word', enabled: true, notes: null }],
+      stress: 'none'
+    } as unknown as Parameters<typeof resolvePhonology>[0]);
+    expect(segmentWord('kerr', draft).map(s => s.text)).toEqual(['k', 'e', 'r', 'r']);
+    const cov = analyseInventoryCoverage(['kerr'], draft);
+    expect(cov.unknownSegments.map(u => u.segment)).toEqual(['r', 'e']);
+    expect(cov.unusedPhonemes).toEqual([]);
+    expect(checkPhonotactics('kerr', draft).filter(i => i.kind === 'forbidden_sequence' || i.kind === 'invalid_pattern')).toEqual([]);
+    expect(applyWordRules(['kerr'], draft)).toMatchObject({ output: 'kerr', errors: [] });
+    expect(testPattern('{N}', 'k', draft)).toBe(true);
   });
 });

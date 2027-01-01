@@ -83,6 +83,24 @@ function specificity(rule: MorphRule): number {
   return (rule.lemmas.length > 0 ? 2 : 0) + (rule.condition ? 1 : 0);
 }
 
+function mentionsWordEdge(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === '\\') { i += 1; continue; }
+    if (pattern[i] === '#') return true;
+  }
+  return false;
+}
+
+/**
+ * Test a stem condition. Conditions share the sound-rule notation, where "#" is the
+ * edge of a word, so a condition that uses "#" is tested against "#stem#". One that
+ * does not is tested against the bare stem, so "^" and "$" keep their usual meaning
+ * (and a negated class such as [^aeiou]$ cannot match the edge marker by accident).
+ */
+export function testCondition(condition: string, stem: string, ph: ResolvedPhonology): boolean {
+  return testPattern(condition, mentionsWordEdge(condition) ? `#${stem}#` : stem, ph);
+}
+
 /** Pick the single rule that realises a feature for this word, or null when the feature is unmarked. */
 export function selectRule(
   feature: { category: string; value: string },
@@ -101,7 +119,7 @@ export function selectRule(
       if (rule.lemmas.length > 0 && !rule.lemmas.some(l => l.toLowerCase() === lemma)) return false;
       if (rule.condition) {
         try {
-          if (!testPattern(rule.condition, host.stem, ph)) return false;
+          if (!testCondition(rule.condition, host.stem, ph)) return false;
         } catch (error) {
           errors.push(`Morphology rule ${ruleLabel(rule)}: condition ${rule.condition}: ${(error as Error).message}`);
           return false;

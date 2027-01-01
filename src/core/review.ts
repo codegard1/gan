@@ -22,6 +22,8 @@ export type ReviewSentence = {
   phonemic: string | null;
   needsReview: boolean;
   createdAt: string;
+  /** Set when the sentence is edited or approved after it was first added. */
+  updatedAt?: string;
 };
 
 export type DayOf = (iso: string) => string;
@@ -138,7 +140,7 @@ export function progressStats(
   }
 
   const wordDays = activityByDay(lexicon.filter(isWordApproved).map(w => w.updatedAt), dayOf);
-  const sentenceDays = activityByDay(corpus.filter(isSentenceApproved).map(s => s.createdAt), dayOf);
+  const sentenceDays = activityByDay(corpus.filter(isSentenceApproved).map(s => s.updatedAt ?? s.createdAt), dayOf);
   const allDays = new Map(wordDays);
   for (const [day, n] of sentenceDays) allDays.set(day, (allDays.get(day) ?? 0) + n);
 
