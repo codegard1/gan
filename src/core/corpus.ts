@@ -22,7 +22,9 @@ export function evaluateCorpusEntry(input: CorpusEntry, store: ConlangStore): {
   }
   if (entry.rawScript != null) {
     const decoded = decode(entry.rawScript, store);
-    if (decoded.ambiguous && !issues.includes('Ambiguous orthography')) {
+    // A script that can be read several ways is settled once the phonemic line picks one of the readings.
+    const settled = entry.phonemic != null && decoded.candidates.includes(entry.phonemic);
+    if (decoded.ambiguous && !settled && !issues.includes('Ambiguous orthography')) {
       issues.push('Ambiguous orthography');
     }
     if (entry.phonemic != null && !decoded.candidates.includes(entry.phonemic) && !issues.includes('Script and phonemic transcription conflict')) {
@@ -75,6 +77,7 @@ export function updateCorpusEntry(id: number, input: CorpusEntry, store: Conlang
   existing.interlinearGloss = evaluated.interlinearGloss;
   existing.needsReview = evaluated.needsReview;
   existing.reviewReason = evaluated.reviewReason;
+  existing.updatedAt = new Date().toISOString();
   return true;
 }
 

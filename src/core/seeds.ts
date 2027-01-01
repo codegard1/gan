@@ -198,7 +198,11 @@ function canonicalizeGrammar(spec: GrammarSpec): GrammarSpec {
         comparativePrefix: parsed.degree.comparativePrefix,
         superlativePrefix: parsed.degree.superlativePrefix
       }
-    } : {})
+    } : {}),
+    ...(parsed.phonology ? { phonology: parsed.phonology } : {}),
+    ...(parsed.morphology ? { morphology: parsed.morphology } : {}),
+    ...(parsed.syntax ? { syntax: parsed.syntax } : {}),
+    ...(parsed.pronouns ? { pronouns: parsed.pronouns } : {})
   };
 }
 

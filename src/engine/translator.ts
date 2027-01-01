@@ -2,9 +2,19 @@ import nlp from 'compromise';
 import { traceCypherForm, type CypherTrace } from '../core/cypher.js';
 import { getGrammarSpec, resolveGrammarConfig, validateSentence, type ResolvedGrammarConfig } from '../core/grammar.js';
 import { findEntry, queryLexiconEntry, resolveWord } from '../core/lexicon.js';
+import { hasRuleFor, realizeWord, type Feature, type FeatureOutcome, type Morpheme } from '../core/morphology.js';
 import { encode, traceEncode, type OrthoEncodeSpan } from '../core/orthography.js';
+import { applyPhraseRules, toIpa, type SoundRuleStep } from '../core/phonology.js';
 import type { ConlangStore } from '../core/store.js';
-import type { ResolvedToken } from '../core/types.js';
+import type { NpSlot, PronounForm, ResolvedToken } from '../core/types.js';
+import {
+  analyzeEnglish,
+  DEMONSTRATIVES,
+  isNumeralWord,
+  POSSESSIVE_DETERMINERS,
+  pronounFeatures,
+  type NlpTerm
+} from './english.js';
 
 export type SentenceMood = 'declarative' | 'interrogative' | 'subjunctive';
 export type MoodOption = 'auto' | SentenceMood;
@@ -20,6 +30,7 @@ export type TokenRole =
   | 'auxiliary'
   | 'degree'
   | 'copula'
+  | 'particle'
   | 'other';
 
 export type ParsedToken = {
@@ -41,6 +52,17 @@ export type ParsedToken = {
   slot?: string;
   ruleNote?: string;
   fromClause?: number;
+  /** Grammatical features detected on the English side (feature-analysis mode). */
+  features?: Feature[];
+  /** English dictionary form, when the word is inflected. */
+  englishLemma?: string;
+  npRole?: 'demonstrative' | 'possessor' | 'numeral' | 'wh';
+  /** A position with no word of its own (omitted copula) that can still host particles. */
+  zero?: boolean;
+  /** Stands where an English "is/was" was read; removed again before word order is applied. */
+  copulaMarker?: boolean;
+  /** Literal target-language form supplied by the grammar (linkers). */
+  literal?: string;
 };
 
 export type MorphEvent = {
@@ -66,6 +88,12 @@ export type Layer4Token = {
   phonemic: string;
   scriptFormOverride: string | null;
   cypherTrace: CypherTrace | null;
+  /** Stem and affixes after morphology rules (feature-analysis mode). */
+  morphemes?: Morpheme[];
+  /** What happened to each grammatical feature on this word. */
+  featureOutcomes?: FeatureOutcome[];
+  /** Sound rules that changed this word. */
+  soundSteps?: SoundRuleStep[];
 };
 
 export type Layer5Token = {
@@ -102,9 +130,17 @@ export type LiveTranslationResult = {
   grammar: ResolvedGrammarConfig;
   surface: string;
   phonemic: string;
+  /** IPA transcription from the phoneme inventory; null when no inventory is defined. */
+  ipa: string | null;
   script: string;
   interlinearGloss: string;
   orthoWarnings: string[];
+  /** Problems in user-entered rules (bad patterns, unknown classes). */
+  ruleErrors: string[];
+  /** Marked features that no rule expressed, e.g. "tense=past on verb". A to-do list for the grammar. */
+  unmarkedFeatures: string[];
+  /** Phrase-level sound rules that changed the sentence. */
+  phraseSteps: SoundRuleStep[];
   metrics: TranslationMetrics;
   layer1: {
     tokens: ParsedToken[];
@@ -437,6 +473,84 @@ function splitTrailingPunctuation(input: string): { body: string; punctuation: s
   };
 }
 
+function npSlotOf(tok: ParsedToken): NpSlot {
+  if (tok.npRole === 'possessor') return 'possessor';
+  if (tok.npRole === 'numeral') return 'numeral';
+  if (tok.npRole === 'demonstrative') return 'demonstrative';
+  if (tok.pos === 'article') {
+    return ARTICLES_DEF.has(tok.normalized) || ARTICLES_INDEF.has(tok.normalized) ? 'article' : 'demonstrative';
+  }
+  if (tok.pos === 'adjective' || tok.pos === 'degree') return 'adjective';
+  return 'noun';
+}
+
+const NP_SLOT_SUFFIX: Record<NpSlot, string> = {
+  article: 'art',
+  demonstrative: 'det',
+  possessor: 'poss',
+  numeral: 'num',
+  adjective: 'adj',
+  noun: 'noun'
+};
+
+/** The part of speech a word counts as when Word forms rules are chosen for it. */
+function rulePos(tok: ParsedToken): string {
+  if (tok.pos === 'degree') return 'adjective';
+  // "my", "your", "their" stand in the article position in English but are pronouns.
+  if (tok.npRole === 'possessor' && POSSESSIVE_DETERMINERS.has(tok.normalized)) return 'pronoun';
+  return tok.pos;
+}
+
+const CLAUSE_LINKERS = new Set(['when', 'while', 'if', 'because', 'although', 'though', 'since', 'before', 'after', 'until', 'unless', 'that', 'so']);
+
+function caseOfSlot(slot: string | undefined): 'subject' | 'object' | 'indirect' | 'oblique' | 'possessor' | null {
+  if (!slot) return null;
+  if (slot.includes('.poss')) return 'possessor';
+  if (slot.startsWith('subject')) return 'subject';
+  if (slot.startsWith('object')) return 'object';
+  if (slot.startsWith('indirect')) return 'indirect';
+  if (slot.startsWith('pp')) return 'oblique';
+  return null;
+}
+
+function withFeatures(tok: ParsedToken, features: Feature[]): ParsedToken {
+  if (features.length === 0) return tok;
+  const merged = [...(tok.features ?? [])];
+  for (const f of features) {
+    if (!merged.some(e => e.category === f.category)) merged.push(f);
+  }
+  return { ...tok, features: merged };
+}
+
+/** A feature that is only tracked when some rule can express it (keeps the trace free of defaults). */
+function optionalFeature(
+  grammar: ResolvedGrammarConfig,
+  category: string,
+  value: string,
+  pos: string,
+  source: Feature['source']
+): Feature[] {
+  if (!grammar.featureAnalysis) return [];
+  return hasRuleFor({ category, value }, pos, grammar.morphology) ? [{ category, value, source }] : [];
+}
+
+function makeParticleToken(id: string, form: string, slot: string, ruleNote: string): ParsedToken {
+  return {
+    id,
+    raw: form,
+    normalized: form.toLowerCase(),
+    lookupGloss: form,
+    pos: 'particle',
+    lexiconHit: false,
+    lexiconIsOverride: false,
+    lexiconNotes: null,
+    lexiconPos: 'particle',
+    slot,
+    ruleNote,
+    literal: form
+  };
+}
+
 function orderNp(
   tokens: ParsedToken[],
   grammar: ResolvedGrammarConfig,
@@ -444,57 +558,113 @@ function orderNp(
   activeRules: Set<string>
 ): ParsedToken[] {
   if (tokens.length === 0) return [];
+  const caseValue = caseOfSlot(slotPrefix);
+  const caseFeature = (pos: string): Feature[] =>
+    caseValue ? optionalFeature(grammar, 'case', caseValue, pos, 'syntax') : [];
+
   if (tokens.length === 1 && tokens[0].pos === 'pronoun') {
-    return [{ ...tokens[0], slot: slotPrefix }];
+    return [withFeatures({ ...tokens[0], slot: slotPrefix }, caseFeature('pronoun'))];
   }
 
-  const artTok = tokens.find(t => t.pos === 'article');
-  const adjs = tokens.filter(t => t.pos === 'adjective' || t.pos === 'degree');
-  const nouns = tokens.filter(t => t.pos !== 'article' && t.pos !== 'adjective' && t.pos !== 'degree');
+  // A possessor phrase ending in an 's noun: [the old man's] dog
+  let possessorGroup: ParsedToken[] = [];
+  let rest = tokens;
+  let possIdx = -1;
+  for (let i = tokens.length - 2; i >= 0; i--) {
+    if (tokens[i].npRole === 'possessor' && tokens[i].pos === 'noun') { possIdx = i; break; }
+  }
+  if (possIdx !== -1) {
+    const inner = tokens.slice(0, possIdx + 1).map((t, i) => (i === possIdx ? { ...t, npRole: undefined } : t));
+    possessorGroup = orderNp(inner, grammar, `${slotPrefix}.poss`, activeRules);
+    rest = tokens.slice(possIdx + 1);
+  }
 
-  const outArt: ParsedToken[] = [];
-  if (artTok) {
-    if (ARTICLES_DEF.has(artTok.normalized) && grammar.articles.definite) {
-      outArt.push({
-        ...artTok,
-        lookupGloss: grammar.articles.definite,
-        definiteness: 'definite',
-        slot: `${slotPrefix}.art`,
-        ruleNote: `definite article → "${grammar.articles.definite}"`
+  const buckets: Record<NpSlot, ParsedToken[]> = {
+    article: [], demonstrative: [], possessor: [], numeral: [], adjective: [], noun: []
+  };
+  let definiteness: 'definite' | 'indefinite' | null = null;
+  for (const tok of rest) {
+    const slot = npSlotOf(tok);
+    if (slot === 'article') {
+      if (buckets.article.length > 0) continue;
+      const isDef = ARTICLES_DEF.has(tok.normalized);
+      definiteness = isDef ? 'definite' : 'indefinite';
+      const word = isDef ? grammar.articles.definite : grammar.articles.indefinite;
+      if (word) {
+        buckets.article.push({
+          ...tok,
+          lookupGloss: word,
+          definiteness,
+          slot: `${slotPrefix}.art`,
+          ruleNote: `${definiteness} article → "${word}"`
+        });
+        activeRules.add(`Article "${word}" in noun phrase`);
+      }
+      continue;
+    }
+    if (slot === 'adjective') {
+      buckets.adjective.push({
+        ...tok,
+        slot: `${slotPrefix}.adj`,
+        ruleNote: tok.degreePrefix ? `${tok.degree} "${tok.degreePrefix}"` : undefined
       });
-      activeRules.add(`Article "${grammar.articles.definite}" ${grammar.articles.position === 'before_noun' ? 'before' : 'after'} noun`);
-    } else if (ARTICLES_INDEF.has(artTok.normalized) && grammar.articles.indefinite) {
-      outArt.push({
-        ...artTok,
-        lookupGloss: grammar.articles.indefinite,
-        definiteness: 'indefinite',
-        slot: `${slotPrefix}.art`,
-        ruleNote: `indefinite article → "${grammar.articles.indefinite}"`
-      });
-      activeRules.add(`Article "${grammar.articles.indefinite}" ${grammar.articles.position === 'before_noun' ? 'before' : 'after'} noun`);
-    } else if (artTok.normalized !== 'the' && artTok.normalized !== 'a' && artTok.normalized !== 'an') {
-      outArt.push({ ...artTok, slot: `${slotPrefix}.det` });
+      continue;
+    }
+    buckets[slot].push({ ...tok, slot: `${slotPrefix}.${NP_SLOT_SUFFIX[slot]}` });
+  }
+
+  // Head noun features: case from position, definiteness from the English article.
+  buckets.noun = buckets.noun.map(n => withFeatures(n, [
+    ...caseFeature('noun'),
+    ...(definiteness ? optionalFeature(grammar, 'definiteness', definiteness, 'noun', 'syntax') : [])
+  ]));
+  buckets.possessor = buckets.possessor.map(p => withFeatures(p, optionalFeature(grammar, 'case', 'possessor', rulePos(p), 'syntax')));
+
+  // Agreement: copy the head noun's features onto its modifiers.
+  const head = buckets.noun[buckets.noun.length - 1];
+  if (head && grammar.featureAnalysis) {
+    const targetsOf: Record<string, NpSlot[]> = {
+      adjective: ['adjective'],
+      article: ['article'],
+      demonstrative: ['demonstrative'],
+      numeral: ['numeral']
+    };
+    for (const rule of grammar.agreementRules) {
+      const headFeatures = (head.features ?? []).filter(f => f.category === rule.feature);
+      if (headFeatures.length === 0) continue;
+      for (const target of rule.targets) {
+        for (const slot of targetsOf[target] ?? []) {
+          buckets[slot] = buckets[slot].map(t => withFeatures(t, headFeatures
+            .filter(f => hasRuleFor(f, t.pos === 'degree' ? 'adjective' : t.pos, grammar.morphology))
+            .map(f => ({ ...f, source: 'agreement' as const }))));
+        }
+      }
+      activeRules.add(`Agreement in ${rule.feature}: ${rule.targets.join(', ')}`);
     }
   }
 
-  const taggedNouns = nouns.map(n => ({ ...n, slot: `${slotPrefix}.noun` }));
-  const taggedAdjs = adjs.map(a => ({
-    ...a,
-    slot: `${slotPrefix}.adj`,
-    ruleNote: a.degreePrefix ? `${a.degree} "${a.degreePrefix}"` : (grammar.modifiers.adjectivePosition === 'after_noun' ? 'adj after noun' : 'adj before noun')
-  }));
-
-  if (taggedAdjs.length > 0 && taggedNouns.length > 0) {
-    activeRules.add(grammar.modifiers.adjectivePosition === 'after_noun' ? 'Adjectives follow noun' : 'Adjectives precede noun');
+  const order = grammar.nounPhraseOrder;
+  if (buckets.adjective.length > 0 && buckets.noun.length > 0) {
+    activeRules.add(order.indexOf('adjective') > order.indexOf('noun') ? 'Adjectives follow noun' : 'Adjectives precede noun');
   }
 
-  const core = grammar.modifiers.adjectivePosition === 'after_noun'
-    ? [...taggedNouns, ...taggedAdjs]
-    : [...taggedAdjs, ...taggedNouns];
-
-  return grammar.articles.position === 'before_noun'
-    ? [...outArt, ...core]
-    : [...core, ...outArt];
+  const possessors = [...possessorGroup, ...buckets.possessor];
+  const linker = grammar.syntax.possessorLinker;
+  const out: ParsedToken[] = [];
+  for (const slot of order) {
+    if (slot === 'possessor') {
+      if (possessors.length === 0) continue;
+      const link = linker && buckets.noun.length > 0
+        ? [makeParticleToken(`${possessors[0].id}-link`, linker, `${slotPrefix}.link`, `possessor linker "${linker}"`)]
+        : [];
+      if (link.length > 0) activeRules.add(`Possessor linker "${linker}"`);
+      const possessorFirst = order.indexOf('possessor') < order.indexOf('noun');
+      out.push(...(possessorFirst ? [...possessors, ...link] : [...link, ...possessors]));
+      continue;
+    }
+    out.push(...buckets[slot]);
+  }
+  return out;
 }
 
 function readNpFrom(tokens: ParsedToken[], start: number, absorbTrailingAdj = true): { np: ParsedToken[]; next: number } {
@@ -505,19 +675,25 @@ function readNpFrom(tokens: ParsedToken[], start: number, absorbTrailingAdj = tr
   }
   const np: ParsedToken[] = [];
   let i = start;
-  if (i < tokens.length && tokens[i].pos === 'article') {
-    np.push(tokens[i++]);
-  }
-  while (i < tokens.length && (tokens[i].pos === 'adjective' || tokens[i].pos === 'degree')) {
-    np.push(tokens[i++]);
-  }
-  if (i < tokens.length && tokens[i].pos === 'noun') {
-    np.push(tokens[i++]);
-    if (absorbTrailingAdj) {
-      while (i < tokens.length && tokens[i].pos === 'adjective') {
-        np.push(tokens[i++]);
+  for (;;) {
+    while (i < tokens.length && tokens[i].pos === 'article') {
+      np.push(tokens[i++]);
+    }
+    while (i < tokens.length && (tokens[i].pos === 'adjective' || tokens[i].pos === 'degree')) {
+      np.push(tokens[i++]);
+    }
+    if (i < tokens.length && tokens[i].pos === 'noun') {
+      const noun = tokens[i++];
+      np.push(noun);
+      // "the man's dog": keep reading the possessed noun phrase.
+      if (noun.npRole === 'possessor' && i < tokens.length && ['article', 'adjective', 'degree', 'noun'].includes(tokens[i].pos)) continue;
+      if (absorbTrailingAdj) {
+        while (i < tokens.length && tokens[i].pos === 'adjective') {
+          np.push(tokens[i++]);
+        }
       }
     }
+    break;
   }
   if (np.length === 0) {
     np.push(tokens[i++]);
@@ -525,15 +701,35 @@ function readNpFrom(tokens: ParsedToken[], start: number, absorbTrailingAdj = tr
   return { np, next: i };
 }
 
+type ClauseOptions = {
+  mood: SentenceMood;
+  includeCopula: boolean;
+  copulaId: string;
+  isCopular: boolean;
+  /** Features carried by an English copula ("was not" → past, negative). */
+  copulaFeatures: Feature[];
+};
+
+/** Person and number of a subject noun phrase, for verb agreement. */
+function subjectAgreement(subject: ParsedToken[]): string | null {
+  if (subject.length === 0) return null;
+  if (subject.length === 1 && subject[0].pos === 'pronoun') {
+    const pf = pronounFeatures(subject[0].normalized);
+    return pf ? `${pf.person}${pf.number}` : '3sg';
+  }
+  if (subject.some(t => t.pos === 'conjunction')) return '3pl';
+  const head = [...subject].reverse().find(t => t.pos === 'noun' && t.npRole !== 'possessor');
+  const plural = head?.features?.some(f => f.category === 'number' && f.value === 'plural');
+  return plural ? '3pl' : '3sg';
+}
+
 function reorderSingleClause(
   clauseTokens: ParsedToken[],
-  mood: SentenceMood,
-  includeCopula: boolean,
   grammar: ResolvedGrammarConfig,
   activeRules: Set<string>,
-  copulaId: string,
-  isCopular = false
+  options: ClauseOptions
 ): ParsedToken[] {
+  const { mood, includeCopula, copulaId, isCopular, copulaFeatures } = options;
   const makeParticle = (id: string, gloss: string, role: TokenRole, slot: string, ruleNote: string): ParsedToken => ({
     id,
     raw: gloss,
@@ -548,23 +744,52 @@ function reorderSingleClause(
     ruleNote
   });
 
+  const copulaTag = mood === 'interrogative' ? '[INT]' : mood === 'subjunctive' ? '[SUBJ]' : '[DECL]';
+  // Only personal pronouns can be left out: "who", "what", "this" and "that" carry meaning of their own.
+  const dropSubject = (subjectRaw: ParsedToken[]) => {
+    if (!grammar.syntax.dropSubjectPronouns || subjectRaw.length !== 1) return false;
+    const tok = subjectRaw[0];
+    if (tok.pos !== 'pronoun' || tok.npRole) return false;
+    const pf = pronounFeatures(tok.normalized);
+    return Boolean(pf) && (pf!.inherentCase === 'subject' || pf!.inherentCase === null);
+  };
+  const hostFeatures = (subjectRaw: ParsedToken[], pos: 'verb' | 'copula'): Feature[] => {
+    const features: Feature[] = [];
+    const agreement = subjectAgreement(subjectRaw);
+    if (agreement) features.push(...optionalFeature(grammar, 'agreement', agreement, pos, 'agreement'));
+    if (mood !== 'declarative') features.push(...optionalFeature(grammar, 'mood', mood, pos, 'syntax'));
+    return features;
+  };
+  const orderPp = (prep: ParsedToken, np: ParsedToken[], slotPrefix: string): ParsedToken[] => {
+    const ordered = orderNp(np, grammar, slotPrefix, activeRules);
+    if (grammar.syntax.adpositionPosition === 'after_np') {
+      activeRules.add('Adpositions follow their noun phrase');
+      return [...ordered, prep];
+    }
+    return [prep, ...ordered];
+  };
+
   const verbIdx = clauseTokens.findIndex(t => t.pos === 'verb');
   if (verbIdx === -1) {
-    if (isCopular && clauseTokens.length >= 2) {
+    if (isCopular && clauseTokens.length >= 1) {
       const { np: subjectRaw, next } = readNpFrom(clauseTokens, 0, false);
       const predicateRaw = clauseTokens.slice(next);
-      const subjectOrdered = orderNp(subjectRaw, grammar, 'subject', activeRules);
+      const subjectOrdered = dropSubject(subjectRaw) ? [] : orderNp(subjectRaw, grammar, 'subject', activeRules);
       const predicateOrdered = predicateRaw.length > 0 && predicateRaw.every(t => t.pos === 'adjective' || t.pos === 'degree' || t.pos === 'adverb')
         ? predicateRaw.map(t => ({ ...t, slot: 'predicate' }))
         : orderNp(predicateRaw, grammar, 'predicate', activeRules);
 
       const copulaText = includeCopula ? grammar.moodCopulas[mood] : null;
-      const copulaTag = mood === 'interrogative' ? '[INT]' : mood === 'subjunctive' ? '[SUBJ]' : '[DECL]';
-      const copulaToken = copulaText
+      const features = [...copulaFeatures, ...hostFeatures(subjectRaw, 'copula')];
+      let copulaToken: ParsedToken | null = copulaText
         ? makeParticle(copulaId, copulaText, 'copula', 'copula', `${mood} copula ${copulaTag} = "${copulaText}"`)
         : null;
+      if (!copulaToken && features.length > 0) {
+        copulaToken = { ...makeParticle(copulaId, '∅', 'copula', 'copula', 'omitted copula (carries features only)'), zero: true };
+      }
+      if (copulaToken) copulaToken = withFeatures(copulaToken, features);
 
-      if (copulaToken) {
+      if (copulaText) {
         activeRules.add(`Mood copula (${mood}): "${copulaText}"`);
       } else if (includeCopula && mood === 'declarative') {
         activeRules.add('Declarative copula omitted');
@@ -580,10 +805,10 @@ function reorderSingleClause(
     let i = 0;
     while (i < clauseTokens.length) {
       if (clauseTokens[i].pos === 'preposition') {
-        chunks.push({ ...clauseTokens[i], slot: 'prep' });
+        const prep = { ...clauseTokens[i], slot: 'prep' };
         i += 1;
         const { np, next } = readNpFrom(clauseTokens, i);
-        chunks.push(...orderNp(np, grammar, 'pp', activeRules));
+        chunks.push(...orderPp(prep, np, 'pp'));
         i = next;
       } else {
         const { np, next } = readNpFrom(clauseTokens, i);
@@ -599,7 +824,7 @@ function reorderSingleClause(
   const preAdverbs = preVerb.filter(t => t.pos === 'adverb');
 
   // Support serial / infinitival verb phrases (e.g. "want see" from "want to see")
-  const verbTokens: ParsedToken[] = [{ ...clauseTokens[verbIdx], slot: 'verb' }];
+  const verbTokens: ParsedToken[] = [withFeatures({ ...clauseTokens[verbIdx], slot: 'verb' }, hostFeatures(subjectRaw, 'verb'))];
   let afterIdx = verbIdx + 1;
   while (afterIdx < clauseTokens.length && clauseTokens[afterIdx].pos === 'verb') {
     verbTokens.push({ ...clauseTokens[afterIdx++], slot: 'verb' });
@@ -609,6 +834,53 @@ function reorderSingleClause(
   while (afterIdx < clauseTokens.length && clauseTokens[afterIdx].pos === 'adverb') {
     postAdverbs.push(clauseTokens[afterIdx++]);
   }
+  const restTokens = clauseTokens.slice(afterIdx);
+  let objectRaw: ParsedToken[] = [];
+  let indirectRaw: ParsedToken[] = [];
+  const ppChunks: { prep: ParsedToken; np: ParsedToken[] }[] = [];
+  let ri = 0;
+  while (ri < restTokens.length && restTokens[ri].pos !== 'preposition') {
+    objectRaw.push(restTokens[ri++]);
+  }
+  if (grammar.featureAnalysis) {
+    // "give me the ball": two noun phrases after the verb are recipient + thing given.
+    const phrases: ParsedToken[][] = [];
+    const strayAdverbs: ParsedToken[] = [];
+    for (let oi = 0; oi < objectRaw.length;) {
+      if (objectRaw[oi].pos === 'adverb') {
+        strayAdverbs.push(objectRaw[oi++]);
+        continue;
+      }
+      const { np, next } = readNpFrom(objectRaw, oi);
+      phrases.push(np);
+      oi = next;
+    }
+    // A noun compound ("apple tree", "ice cream") also reads as two phrases, so a recipient is
+    // only assumed when it is a pronoun or when the second phrase opens with its own determiner.
+    const startsOwnPhrase = (p: ParsedToken[]) =>
+      p[0].pos === 'article' || p[0].pos === 'pronoun' || Boolean(p[0].npRole);
+    const isRecipientPronoun = (p: ParsedToken[]) =>
+      p.length === 1 && p[0].pos === 'pronoun' && !p[0].npRole && pronounFeatures(p[0].normalized) !== null;
+    if (
+      phrases.length >= 2 &&
+      !phrases.some(p => p.some(t => t.pos === 'conjunction')) &&
+      (isRecipientPronoun(phrases[0]) || startsOwnPhrase(phrases[1]))
+    ) {
+      indirectRaw = phrases[0];
+      objectRaw = phrases.slice(1).flat();
+      activeRules.add('Two objects: recipient + thing given');
+    } else {
+      objectRaw = phrases.flat();
+    }
+    postAdverbs.push(...strayAdverbs);
+  }
+  while (ri < restTokens.length) {
+    const prep = { ...restTokens[ri++], slot: 'prep' };
+    const { np, next } = readNpFrom(restTokens, ri);
+    ppChunks.push({ prep, np });
+    ri = next;
+  }
+
   const allAdverbs = [...preAdverbs, ...postAdverbs].map(a => ({
     ...a,
     slot: 'adverb',
@@ -618,26 +890,11 @@ function reorderSingleClause(
     activeRules.add(`Adverbs: ${grammar.modifiers.adverbPosition.replace('_', ' ')}`);
   }
 
-  const restTokens = clauseTokens.slice(afterIdx);
-  const objectRaw: ParsedToken[] = [];
-  const ppChunks: { prep: ParsedToken; np: ParsedToken[] }[] = [];
-  let ri = 0;
-  while (ri < restTokens.length && restTokens[ri].pos !== 'preposition') {
-    objectRaw.push(restTokens[ri++]);
-  }
-  while (ri < restTokens.length) {
-    const prep = { ...restTokens[ri++], slot: 'prep' };
-    const { np, next } = readNpFrom(restTokens, ri);
-    ppChunks.push({ prep, np });
-    ri = next;
-  }
-
-  const subjectOrdered = orderNp(subjectRaw, grammar, 'subject', activeRules);
+  const subjectOrdered = dropSubject(subjectRaw) ? [] : orderNp(subjectRaw, grammar, 'subject', activeRules);
+  if (dropSubject(subjectRaw)) activeRules.add('Subject pronoun dropped');
   const objectOrdered = orderNp(objectRaw, grammar, 'object', activeRules);
-  const ppOrdered = ppChunks.flatMap((chunk, idx) => [
-    chunk.prep,
-    ...orderNp(chunk.np, grammar, `pp${idx + 1}`, activeRules)
-  ]);
+  const indirectOrdered = orderNp(indirectRaw, grammar, 'indirect', activeRules);
+  const ppOrdered = ppChunks.flatMap((chunk, idx) => orderPp(chunk.prep, chunk.np, `pp${idx + 1}`));
 
   const vpOrdered = grammar.modifiers.adverbPosition === 'before_verb'
     ? [...allAdverbs, ...verbTokens]
@@ -647,30 +904,39 @@ function reorderSingleClause(
   const trailingAdverbs = grammar.modifiers.adverbPosition === 'clause_final' ? allAdverbs : [];
 
   const copulaText = includeCopula ? grammar.moodCopulas[mood] : null;
-  const copulaTag = mood === 'interrogative' ? '[INT]' : mood === 'subjunctive' ? '[SUBJ]' : '[DECL]';
-  const copulaToken = copulaText
+  let copulaToken: ParsedToken | null = copulaText
     ? makeParticle(copulaId, copulaText, 'copula', 'copula', `${mood} copula ${copulaTag} = "${copulaText}"`)
     : null;
+  // An "is/was" that could not be given a clause of its own must not lose its tense or negation.
+  if (!copulaToken && copulaFeatures.length > 0) {
+    copulaToken = { ...makeParticle(copulaId, '∅', 'copula', 'copula', 'omitted copula (carries features only)'), zero: true };
+  }
+  if (copulaToken) copulaToken = withFeatures(copulaToken, copulaFeatures);
 
-  if (copulaToken) {
+  if (copulaText) {
     activeRules.add(`Mood copula (${mood}): "${copulaText}"`);
   } else if (includeCopula && mood === 'declarative') {
     activeRules.add('Declarative copula omitted');
   }
   activeRules.add(`Word order: ${grammar.wordOrder.join(' ')}`);
 
+  const order = grammar.wordOrder.map(part => part.toLowerCase());
+  const obliqueSeparate = order.includes('oblique');
+  const indirectSeparate = order.includes('indirect');
+  const objectGroup = indirectSeparate ? objectOrdered : [...indirectOrdered, ...objectOrdered];
   const constituents = new Map<string, ParsedToken[]>([
     ['verb', vpOrdered],
     ['subject', subjectOrdered],
-    ['object', [...objectOrdered, ...ppOrdered]]
+    ['object', obliqueSeparate ? objectGroup : [...objectGroup, ...ppOrdered]],
+    ['indirect', indirectSeparate ? indirectOrdered : []],
+    ['oblique', obliqueSeparate ? ppOrdered : []]
   ]);
 
   const out: ParsedToken[] = [];
   if (copulaToken && grammar.moodCopulas.position === 'clause_initial') {
     out.push(copulaToken);
   }
-  for (const part of grammar.wordOrder) {
-    const key = part.toLowerCase();
+  for (const key of order) {
     const items = constituents.get(key);
     if (items) out.push(...items);
     if (copulaToken && grammar.moodCopulas.position === 'after_subject' && key === 'subject') {
@@ -684,12 +950,43 @@ function reorderSingleClause(
   return out;
 }
 
+function pickPronounForm(
+  word: string,
+  wantedCase: string | null,
+  paradigm: PronounForm[]
+): PronounForm | null {
+  const pf = pronounFeatures(word);
+  if (!pf || paradigm.length === 0) return null;
+  // Cases to try, most wanted first. What the English word itself says ("myself", "my") comes
+  // before its position; a recipient or the object of a preposition falls back to the object form.
+  const wanted: string[] = [];
+  const want = (value: string | null | undefined) => {
+    if (value && !wanted.includes(value)) wanted.push(value);
+  };
+  if (pf.inherentCase === 'reflexive' || pf.inherentCase === 'possessor') want(pf.inherentCase);
+  want(wantedCase === 'indirect' ? null : wantedCase);
+  if (wantedCase === 'indirect' || wantedCase === 'oblique' || pf.inherentCase === 'reflexive') want('object');
+  want(pf.inherentCase);
+
+  let best: { form: PronounForm; score: number } | null = null;
+  for (const form of paradigm) {
+    if (form.person !== pf.person || form.number !== pf.number) continue;
+    if (form.gender !== 'any' && form.gender !== pf.gender) continue;
+    const rank = form.case === 'any' ? wanted.length : wanted.indexOf(form.case);
+    if (rank === -1) continue;
+    const score = (wanted.length - rank) * 2 + (form.gender !== 'any' ? 1 : 0);
+    if (!best || score > best.score) best = { form, score };
+  }
+  return best?.form ?? null;
+}
+
 export function translateSentence(
   input: string,
   options: { mood?: MoodOption } = {},
   store: ConlangStore
 ): LiveTranslationResult {
   const grammar = resolveGrammarConfig(getGrammarSpec(store));
+  const featureMode = grammar.featureAnalysis;
   const { body, punctuation } = splitTrailingPunctuation(input);
 
   // Tokenize stripping stray inline punctuation (commas, quotes, semicolons)
@@ -712,25 +1009,30 @@ export function translateSentence(
       });
       rawWords.push(...parts);
     } else {
-      rawWords.push(cleaned);
+      rawWords.push(cleaned.replace(/’/g, "'"));
     }
   }
 
   // Run compromise NLP tagging across the normalized sentence
   const nlpDoc = nlp(rawWords.join(' '));
-  const nlpTermsFlat: Set<string>[] = [];
-  const jsonSentences = nlpDoc.json() as { terms?: { tags?: string[] }[] }[];
+  if (featureMode) nlpDoc.compute('root');
+  const nlpTermsFlat: NlpTerm[] = [];
+  const jsonSentences = nlpDoc.json() as { terms?: { tags?: string[]; root?: string }[] }[];
   for (const s of jsonSentences) {
     for (const term of s.terms ?? []) {
-      nlpTermsFlat.push(new Set(term.tags ?? []));
+      nlpTermsFlat.push({ tags: new Set(term.tags ?? []), root: term.root ?? null });
     }
   }
+  // Tags are only trusted when compromise tokenised the sentence the same way we did.
+  const nlpAligned = nlpTermsFlat.length === rawWords.length;
 
   // Layer 1: Tokenization, Lexicon lookup (manual vs backfilled), POS assignment, and Mood detection
+  const nlpTerms = new Map<string, NlpTerm>();
   const layer1Tokens: ParsedToken[] = rawWords.map((raw, idx) => {
     const normalized = raw.toLowerCase();
     const id = `t${idx + 1}`;
-    const nlpTags = nlpTermsFlat[idx] ?? new Set<string>();
+    const nlpTags = (nlpAligned || !featureMode ? nlpTermsFlat[idx]?.tags : undefined) ?? new Set<string>();
+    nlpTerms.set(id, { tags: nlpTags, root: nlpAligned ? nlpTermsFlat[idx]?.root ?? null : null });
     const hit = findLexiconWithLemma(raw, store);
     const lexIsManual = Boolean(hit && hit.entry.isOverride && hit.entry.notes !== 'backfilled');
     const lexPos = normalizePos(hit?.entry.pos);
@@ -781,6 +1083,32 @@ export function translateSentence(
     }
   }
 
+  // Contextual refinement (feature mode): determiners inside a noun phrase
+  if (featureMode) {
+    for (let i = 0; i < layer1Tokens.length; i++) {
+      const tok = layer1Tokens[i];
+      const next = layer1Tokens[i + 1];
+      const nounAhead = Boolean(next) && (next.pos === 'noun' || next.pos === 'adjective' || next.pos === 'degree' || isNumeralWord(next));
+      if (POSSESSIVE_DETERMINERS.has(tok.normalized) && (nounAhead || (tok.normalized !== 'her' && tok.normalized !== 'his'))) {
+        tok.pos = 'article';
+        tok.npRole = 'possessor';
+      } else if (DEMONSTRATIVES.has(tok.normalized)) {
+        if (nounAhead) {
+          tok.pos = 'article';
+          tok.npRole = 'demonstrative';
+        } else {
+          tok.pos = 'pronoun';
+        }
+      } else if (isNumeralWord(tok) && nounAhead && !tok.lexiconIsOverride) {
+        tok.pos = 'adjective';
+        tok.npRole = 'numeral';
+      } else if (isNumeralWord(tok) && nounAhead) {
+        tok.npRole = 'numeral';
+        tok.pos = 'adjective';
+      }
+    }
+  }
+
   // Contextual refinement: if a clause has no verb, infer one in the SVO slot
   if (!layer1Tokens.some(t => t.pos === 'verb')) {
     const candidateIdx = layer1Tokens.findIndex((t, i) => {
@@ -799,10 +1127,12 @@ export function translateSentence(
   // Mood detection
   let mood: SentenceMood = 'declarative';
   let moodReason = 'Default declarative mood (no question or subjunctive marker)';
+  let moodIsAuto = true;
   const firstNorm = layer1Tokens[0]?.normalized ?? '';
   if (options.mood && options.mood !== 'auto') {
     mood = options.mood;
     moodReason = `Explicit mood override: ${mood}`;
+    moodIsAuto = false;
   } else if (punctuation.includes('?') || AUXILIARIES_Q.has(firstNorm)) {
     mood = 'interrogative';
     moodReason = punctuation.includes('?')
@@ -821,8 +1151,23 @@ export function translateSentence(
   const layer2Tokens: ParsedToken[] = [];
   let skipIdx = 0;
   let isCopular = false;
+  let copulaFeatures: Feature[] = [];
+  let whToken: ParsedToken | null = null;
+  let hasWh = false;
+  let layer2Input = layer1Tokens;
 
-  if (layer1Tokens.length > 0 && layer1Tokens[0].pos === 'auxiliary') {
+  if (featureMode) {
+    // Feature analysis: English helper words and endings become grammatical features.
+    const analysis = analyzeEnglish(layer1Tokens, nlpTerms, { mood, punctuation, grammar });
+    if (analysis.imperative && moodIsAuto && mood === 'interrogative' && !punctuation.includes('?')) {
+      mood = 'declarative';
+      moodReason = 'Imperative clause (no subject before the verb)';
+    }
+    events.push(...analysis.events);
+    layer2Input = analysis.tokens;
+    whToken = analysis.wh;
+    hasWh = analysis.hasWh;
+  } else if (layer1Tokens.length > 0 && layer1Tokens[0].pos === 'auxiliary') {
     if (mood === 'interrogative' && AUXILIARIES_Q.has(firstNorm)) {
       const cop = grammar.moodCopulas.interrogative ?? '(omitted)';
       events.push({
@@ -846,9 +1191,9 @@ export function translateSentence(
     }
   }
 
-  for (let i = skipIdx; i < layer1Tokens.length; i++) {
-    const tok = layer1Tokens[i];
-    const next = layer1Tokens[i + 1];
+  for (let i = skipIdx; i < layer2Input.length; i++) {
+    const tok = layer2Input[i];
+    const next = layer2Input[i + 1];
 
     // Indefinite article omission note
     if (tok.pos === 'article' && ARTICLES_INDEF.has(tok.normalized) && !grammar.articles.indefinite) {
@@ -859,11 +1204,14 @@ export function translateSentence(
         before: tok.raw,
         after: '∅'
       });
+      if (!featureMode) continue;
+      // In feature mode the article stays until noun-phrase ordering so definiteness can be read from it.
+      layer2Tokens.push({ ...tok });
       continue;
     }
 
     // Infinitival "to + VERB" (e.g. "want to see" → serial verb "want see")
-    if (tok.normalized === 'to' && next && (next.pos === 'verb' || COMMON_VERBS.has(next.normalized))) {
+    if (!featureMode && tok.normalized === 'to' && next && (next.pos === 'verb' || COMMON_VERBS.has(next.normalized))) {
       events.push({
         rule: 'infinitive_marker',
         description: `Stripped infinitive marker "to" before verb "${next.raw}"`,
@@ -877,7 +1225,7 @@ export function translateSentence(
     }
 
     // Progressive "be + V-ing" (e.g. "am walking" → "walking")
-    if (BE_FORMS.has(tok.normalized) && next && next.normalized.endsWith('ing') && next.normalized.length > 4) {
+    if (!featureMode && BE_FORMS.has(tok.normalized) && next && next.normalized.endsWith('ing') && next.normalized.length > 4) {
       const manualStem = findManualVerbStem(next.normalized, store);
       const ingSuffix = getActiveSuffixReplacement('ing', store);
       events.push({
@@ -901,7 +1249,7 @@ export function translateSentence(
     }
 
     // English "be" copula (non-progressive, non-manual override) -> Gan mood copula (∅ / eb / at)
-    if (BE_FORMS.has(tok.normalized) && !tok.lexiconIsOverride) {
+    if (BE_FORMS.has(tok.normalized) && !tok.lexiconIsOverride && !tok.englishLemma) {
       const cop = grammar.moodCopulas[mood];
       const tag = mood === 'interrogative' ? 'INT' : mood === 'subjunctive' ? 'SUBJ' : 'DECL';
       events.push({
@@ -912,11 +1260,14 @@ export function translateSentence(
         after: cop ? `[${tag}: ${cop}]` : '∅ (declarative)'
       });
       isCopular = true;
+      copulaFeatures = [...copulaFeatures, ...(tok.features ?? [])];
+      // Keep its place so the clause it belongs to can be found when the sentence is divided.
+      if (featureMode) layer2Tokens.push({ ...tok, pos: 'copula', copulaMarker: true });
       continue;
     }
 
     // Standalone V-ing matching a manual verb stem + active -ing suffix rule
-    if (tok.normalized.endsWith('ing') && tok.normalized.length > 4 && !tok.lexiconIsOverride) {
+    if (!featureMode && tok.normalized.endsWith('ing') && tok.normalized.length > 4 && !tok.lexiconIsOverride) {
       const manualStem = findManualVerbStem(tok.normalized, store);
       const ingSuffix = getActiveSuffixReplacement('ing', store);
       if (manualStem && ingSuffix) {
@@ -1003,15 +1354,48 @@ export function translateSentence(
     layer2Tokens.push({ ...tok });
   }
 
+  // Feature mode: decide whether each inflected word is looked up by its dictionary form.
+  // An exact lexicon entry for the inflected word always wins and absorbs the inflection.
+  const absorbsInflection = new Set<string>();
+  if (featureMode) {
+    for (const tok of layer2Tokens) {
+      if (!tok.englishLemma || tok.englishLemma === tok.normalized) continue;
+      const exactManual = tok.lexiconIsOverride && !tok.lemma;
+      if (exactManual) {
+        absorbsInflection.add(tok.id);
+        continue;
+      }
+      if (tok.lexiconIsOverride && tok.lemma) continue;
+      const inflection = (tok.features ?? []).filter(f => f.source === 'inflection');
+      const useLemma = grammar.morphology.lemmatizeInflections ||
+        tok.npRole === 'possessor' ||
+        (tok.features ?? []).some(f => hasRuleFor(f, tok.pos, grammar.morphology));
+      if (useLemma) {
+        events.push({
+          rule: 'dictionary_form',
+          description: `"${tok.raw}" is looked up as "${tok.englishLemma}"${inflection.length > 0 ? `; ${inflection.map(f => `${f.category}=${f.value}`).join(', ')} is handled by the morphology rules` : ''}`,
+          tokenIds: [tok.id],
+          before: tok.raw,
+          after: tok.englishLemma
+        });
+        tok.lookupGloss = tok.englishLemma;
+        tok.normalized = tok.englishLemma;
+      } else {
+        absorbsInflection.add(tok.id);
+      }
+    }
+  }
+
   // Layer 3: Split coordinate clauses on conjunctions (and/but/or) when both sides contain verbs
+  const isPredicateHead = (t: ParsedToken) => t.pos === 'verb' || Boolean(t.copulaMarker);
   const activeRules = new Set<string>();
   const clauses: { tokens: ParsedToken[]; conj?: ParsedToken }[] = [];
   let cur: ParsedToken[] = [];
   for (let i = 0; i < layer2Tokens.length; i++) {
     const tok = layer2Tokens[i];
     if (tok.pos === 'conjunction') {
-      const rightHasVerb = layer2Tokens.slice(i + 1).some(t => t.pos === 'verb');
-      const leftHasVerb = cur.some(t => t.pos === 'verb');
+      const rightHasVerb = layer2Tokens.slice(i + 1).some(isPredicateHead);
+      const leftHasVerb = cur.some(isPredicateHead);
       if (leftHasVerb && rightHasVerb) {
         clauses.push({ tokens: cur, conj: { ...tok, slot: 'conj' } });
         cur = [];
@@ -1023,69 +1407,139 @@ export function translateSentence(
   }
   clauses.push({ tokens: cur });
 
+  // A clause that holds both "is/was" and a verb is really two: "she was not happy | to see me",
+  // "I think | the ball is red". Divide it so tense and negation stay with the right one.
+  for (let c = 0; c < clauses.length; c++) {
+    const toks = clauses[c].tokens;
+    const markerAt = toks.findIndex(t => t.copulaMarker);
+    if (markerAt === -1) continue;
+    let cut = -1;
+    const verbAfter = toks.findIndex((t, k) => k > markerAt && t.pos === 'verb');
+    if (verbAfter !== -1) {
+      cut = verbAfter;
+      // "the dog is happy when I see it": the later verb brings its own subject along.
+      if (verbAfter - 1 > markerAt + 1 && toks[verbAfter - 1].pos === 'pronoun') {
+        cut = verbAfter - 1;
+      } else if (toks[verbAfter - 1].pos === 'noun') {
+        let start = verbAfter - 1;
+        while (start > markerAt + 1 && ['noun', 'adjective', 'degree'].includes(toks[start].pos)) start -= 1;
+        if (start > markerAt + 1 && toks[start].pos === 'article') cut = start;
+      }
+      // The linking word ("when", "because") belongs with the clause it introduces.
+      if (cut - 1 > markerAt + 1 && CLAUSE_LINKERS.has(toks[cut - 1].normalized)) cut -= 1;
+    } else if (toks.some((t, k) => k < markerAt && t.pos === 'verb')) {
+      // Walk back over the subject of "is": a pronoun, or article + adjectives + noun.
+      let start = markerAt;
+      if (start > 0 && toks[start - 1].pos === 'pronoun') {
+        start -= 1;
+      } else {
+        while (start > 0 && ['noun', 'adjective', 'degree', 'article'].includes(toks[start - 1].pos)) start -= 1;
+      }
+      if (start < markerAt && toks.slice(0, start).some(t => t.pos === 'verb')) cut = start;
+    }
+    if (cut <= 0) continue;
+    const conj = clauses[c].conj;
+    clauses.splice(c, 1, { tokens: toks.slice(0, cut) }, { tokens: toks.slice(cut), conj });
+    activeRules.add('Clause divided at "is/was"');
+    c -= 1;
+  }
+
+  // Question word left in place: put it back where an object or adverb would sit.
+  const whPosition = grammar.syntax.whPosition;
+  if (whToken && whPosition === 'in_situ') {
+    const first = clauses[0].tokens;
+    const verbAt = first.findIndex(t => t.pos === 'verb');
+    if (verbAt === -1) {
+      first.push(whToken);
+    } else {
+      let k = verbAt + 1;
+      while (k < first.length && first[k].pos === 'verb') k += 1;
+      if (whToken.pos !== 'adverb') {
+        while (k < first.length && first[k].pos === 'adverb') k += 1;
+      }
+      first.splice(k, 0, whToken);
+    }
+    activeRules.add('Question word stays in place');
+    whToken = null;
+  }
+
   const reordered: ParsedToken[] = [];
   clauses.forEach((clause, idx) => {
-    reordered.push(...reorderSingleClause(
-      clause.tokens,
+    // In feature mode each "is/was" left a marker in its own clause; take it out again here.
+    const markers = clause.tokens.filter(t => t.copulaMarker);
+    const ordered = reorderSingleClause(clause.tokens.filter(t => !t.copulaMarker), grammar, activeRules, {
       mood,
-      idx === 0,
-      grammar,
-      activeRules,
-      idx === 0 ? 'copula' : `copula-${idx + 1}`,
-      isCopular
-    ));
+      includeCopula: idx === 0 && !(hasWh && !grammar.syntax.moodParticleInWhQuestions),
+      copulaId: idx === 0 ? 'copula' : `copula-${idx + 1}`,
+      isCopular: featureMode ? markers.length > 0 : isCopular,
+      copulaFeatures: featureMode ? markers.flatMap(t => t.features ?? []) : []
+    });
+    if (idx === 0 && whToken) {
+      const whTagged = { ...whToken, slot: 'wh' };
+      if (whPosition === 'clause_final') {
+        ordered.push(whTagged);
+        activeRules.add('Question word moves to the end of the clause');
+      } else {
+        ordered.unshift(whTagged);
+        activeRules.add('Question word is fronted');
+      }
+    }
+    reordered.push(...ordered.map(t => ({ ...t, fromClause: idx })));
     if (clause.conj) {
-      reordered.push(clause.conj);
+      reordered.push({ ...clause.conj, fromClause: idx });
     }
   });
 
-  // Layer 4: Lexical, Pattern, Grammar & Cypher resolution trace
-  const layer4Tokens: Layer4Token[] = reordered.map(tok => {
+  // Layer 4: Lexical, Pattern, Grammar & Cypher resolution, then morphology rules and sound rules
+  const ruleErrors: string[] = [];
+  const unmarked = new Set<string>();
+  let affixRuleUnits = 0;
+
+  type Base = Omit<Layer4Token, 'phonemic' | 'morphemes' | 'featureOutcomes' | 'soundSteps'> & { absorbsCase?: boolean };
+
+  const resolveBase = (tok: ParsedToken): Base => {
     const prefix = tok.degreePrefix ?? null;
     const suffix = tok.affixSuffix ?? null;
+    const grammarBase = (form: string, displayGloss: string): Base => ({
+      tokenId: tok.id,
+      gloss: tok.lookupGloss,
+      displayGloss,
+      role: tok.pos,
+      slot: tok.slot ?? tok.pos,
+      source: 'grammar',
+      isBackfilled: false,
+      degreePrefix: null,
+      affixSuffix: null,
+      baseInput: tok.raw,
+      basePhonemic: form,
+      scriptFormOverride: null,
+      cypherTrace: null
+    });
 
     if (tok.pos === 'copula') {
-      return {
-        tokenId: tok.id,
-        gloss: tok.lookupGloss,
-        displayGloss: mood === 'interrogative' ? '[INT]' : '[SUBJ]',
-        role: tok.pos,
-        slot: tok.slot ?? 'copula',
-        source: 'grammar',
-        isBackfilled: false,
-        degreePrefix: null,
-        affixSuffix: null,
-        baseInput: tok.raw,
-        basePhonemic: tok.lookupGloss,
-        phonemic: tok.lookupGloss,
-        scriptFormOverride: null,
-        cypherTrace: null
-      };
+      return grammarBase(tok.zero ? '' : tok.lookupGloss, mood === 'interrogative' ? '[INT]' : mood === 'subjunctive' ? '[SUBJ]' : '[COP]');
+    }
+    if (tok.literal !== undefined) {
+      return grammarBase(tok.literal, '[LINK]');
+    }
+    if (tok.pos === 'article' && tok.definiteness && (tok.lookupGloss === grammar.articles.definite || tok.lookupGloss === grammar.articles.indefinite)) {
+      return grammarBase(tok.lookupGloss, tok.raw.toLowerCase());
+    }
+    if (tok.pos === 'article' && !featureMode && (tok.lookupGloss === grammar.articles.definite || tok.lookupGloss === grammar.articles.indefinite)) {
+      return grammarBase(tok.lookupGloss, tok.raw.toLowerCase());
     }
 
-    if (tok.pos === 'article' && (tok.lookupGloss === grammar.articles.definite || tok.lookupGloss === grammar.articles.indefinite)) {
-      return {
-        tokenId: tok.id,
-        gloss: tok.lookupGloss,
-        displayGloss: tok.raw.toLowerCase(),
-        role: tok.pos,
-        slot: tok.slot ?? 'article',
-        source: 'grammar',
-        isBackfilled: false,
-        degreePrefix: null,
-        affixSuffix: null,
-        baseInput: tok.raw,
-        basePhonemic: tok.lookupGloss,
-        phonemic: tok.lookupGloss,
-        scriptFormOverride: null,
-        cypherTrace: null
-      };
+    // Pronoun paradigm table
+    if (grammar.pronouns.length > 0 && (tok.pos === 'pronoun' || (tok.npRole === 'possessor' && POSSESSIVE_DETERMINERS.has(tok.normalized)))) {
+      const form = pickPronounForm(tok.normalized, caseOfSlot(tok.slot), grammar.pronouns);
+      if (form) {
+        return { ...grammarBase(form.form, tok.normalized), gloss: tok.normalized, absorbsCase: form.case !== 'any' };
+      }
     }
 
     const hit = queryLexicon(tok.lookupGloss, store);
     const isManual = Boolean(hit && hit.entry.isOverride && hit.entry.notes !== 'backfilled');
     if (hit && isManual) {
-      const fullPhonemic = `${prefix ?? ''}${hit.entry.phonemic}${suffix ?? ''}`;
       return {
         tokenId: tok.id,
         gloss: hit.matchedGloss,
@@ -1100,7 +1554,6 @@ export function translateSentence(
         affixSuffix: suffix,
         baseInput: tok.normalized,
         basePhonemic: hit.entry.phonemic,
-        phonemic: fullPhonemic,
         scriptFormOverride: (prefix || suffix) ? null : hit.entry.scriptForm,
         cypherTrace: null
       };
@@ -1108,7 +1561,6 @@ export function translateSentence(
 
     const isBackfilled = Boolean(hit && (hit.entry.notes === 'backfilled' || !hit.entry.isOverride));
     const trace = traceCypherForm(tok.normalized, tok.pos, store);
-    const fullPhonemic = `${prefix ?? ''}${trace.output}`;
     const hasAffixOrRegex = trace.tiers.some(tier =>
       tier.spans.some(s => s.rule && (s.rule.ruleType === 'prefix' || s.rule.ruleType === 'suffix')) ||
       tier.soundChanges.some(sc => sc.spans.some(s => s.rule !== null))
@@ -1125,15 +1577,106 @@ export function translateSentence(
       affixSuffix: suffix,
       baseInput: tok.normalized,
       basePhonemic: trace.output,
-      phonemic: fullPhonemic,
       scriptFormOverride: null,
       cypherTrace: trace
     };
-  });
+  };
+
+  type ClauseOutput = { initial: Layer4Token[]; body: Layer4Token[]; final: Layer4Token[]; tail: Layer4Token[] };
+  const clauseOutputs: ClauseOutput[] = clauses.map(() => ({ initial: [], body: [], final: [], tail: [] }));
+
+  for (const tok of reordered) {
+    const clauseOut = clauseOutputs[tok.fromClause ?? 0];
+    const base = resolveBase(tok);
+    const { absorbsCase, ...baseToken } = base;
+    const features = tok.features ?? [];
+    const absorbed = features.filter(f =>
+      (absorbsInflection.has(tok.id) && f.source === 'inflection') ||
+      (absorbsCase && f.category === 'case')
+    );
+    const active = features.filter(f => !absorbed.includes(f));
+    const real = realizeWord({
+      stem: tok.zero ? null : base.basePhonemic,
+      pos: rulePos(tok),
+      lemma: tok.englishLemma ?? tok.lookupGloss,
+      features: active,
+      absorbed,
+      extraPrefixes: base.degreePrefix
+        ? [{ text: base.degreePrefix, kind: 'prefix', label: tok.degree === 'superlative' ? 'SUPL' : 'CMPR', ruleIndex: null }]
+        : [],
+      extraSuffixes: base.affixSuffix
+        ? [{ text: base.affixSuffix, kind: 'suffix', label: 'pattern', ruleIndex: null }]
+        : []
+    }, grammar.morphology, grammar.phonology);
+    ruleErrors.push(...real.errors);
+
+    for (const outcome of real.outcomes) {
+      if (outcome.status === 'unmarked' || outcome.status === 'no_host') {
+        unmarked.add(`${outcome.feature.category}=${outcome.feature.value} on ${rulePos(tok)}`);
+      }
+    }
+
+    const ruleMorphemes = real.morphemes.filter(m => m.ruleIndex !== null);
+    affixRuleUnits += ruleMorphemes.length > 0 ? new Set(ruleMorphemes.map(m => m.ruleIndex)).size : 0;
+    const prefixLabels = ruleMorphemes.filter(m => m.kind === 'prefix').map(m => m.label);
+    const suffixLabels = ruleMorphemes.filter(m => m.kind === 'suffix').map(m => m.label);
+    const displayGloss = [...prefixLabels, base.displayGloss, ...suffixLabels].join('-');
+    const changed = real.word !== base.basePhonemic;
+
+    const particleToken = (form: string, label: string, where: string): Layer4Token => {
+      const joined = applyWordRulesSafe(form);
+      return {
+        tokenId: tok.id,
+        gloss: label,
+        displayGloss: label,
+        role: 'particle',
+        slot: `${base.slot}.${where}`,
+        source: 'grammar',
+        isBackfilled: false,
+        degreePrefix: null,
+        affixSuffix: null,
+        baseInput: label,
+        basePhonemic: form,
+        phonemic: joined,
+        scriptFormOverride: null,
+        cypherTrace: null
+      };
+    };
+    const byPlacement = (placement: string) => real.particles.filter(p => p.placement === placement && p.form.length > 0);
+    // Slot 1 sits next to the word; higher slots sit further out.
+    const before = byPlacement('before').sort((a, b) => b.slot - a.slot).map(p => particleToken(p.form, p.label, 'particle'));
+    const after = byPlacement('after').sort((a, b) => a.slot - b.slot).map(p => particleToken(p.form, p.label, 'particle'));
+    clauseOut.initial.push(...byPlacement('clause_initial').sort((a, b) => a.slot - b.slot).map(p => particleToken(p.form, p.label, 'clause-particle')));
+    clauseOut.final.push(...byPlacement('clause_final').sort((a, b) => a.slot - b.slot).map(p => particleToken(p.form, p.label, 'clause-particle')));
+
+    const target = tok.slot === 'conj' ? clauseOut.tail : clauseOut.body;
+    target.push(...before);
+    if (!tok.zero && real.word.length > 0) {
+      target.push({
+        ...baseToken,
+        displayGloss,
+        phonemic: real.word,
+        scriptFormOverride: changed ? null : base.scriptFormOverride,
+        morphemes: real.morphemes,
+        featureOutcomes: real.outcomes,
+        soundSteps: real.soundSteps
+      });
+    } else if (tok.zero && real.outcomes.length > 0 && before.length + after.length === 0) {
+      // Nothing visible was produced; outcomes are still reported through `unmarkedFeatures`.
+    }
+    target.push(...after);
+  }
+
+  function applyWordRulesSafe(form: string): string {
+    const real = realizeWord({ stem: form, pos: 'particle', lemma: form, features: [] }, grammar.morphology, grammar.phonology);
+    return real.word;
+  }
+
+  const layer4Tokens: Layer4Token[] = clauseOutputs.flatMap(c => [...c.initial, ...c.body, ...c.final, ...c.tail]);
 
   // Provenance / accuracy metrics
   let manualUnits = 0;
-  let grammarUnits = 0;
+  let grammarUnits = affixRuleUnits;
   let patternUnits = 0;
   let cypherUnits = 0;
   let backfilledWords = 0;
@@ -1213,17 +1756,23 @@ export function translateSentence(
     };
   });
 
-  const joinedPhonemic = layer4Tokens.map(t => t.phonemic).join(' ') + punctuation;
+  // Phrase-level sound rules run across word boundaries once every word is built.
+  const phrase = applyPhraseRules(layer4Tokens.map(t => t.phonemic), grammar.phonology);
+  ruleErrors.push(...phrase.errors);
+  const phraseChanged = phrase.steps.length > 0;
+
+  const joinedPhonemic = phrase.output + punctuation;
   const surface = joinedPhonemic.length > 0
     ? joinedPhonemic.charAt(0).toUpperCase() + joinedPhonemic.slice(1)
     : '';
   const interlinearGloss = layer4Tokens.map(t => t.displayGloss).join(' ');
 
   const wholeScriptTrace = traceEncode(joinedPhonemic, store);
-  const allScript = layer5Tokens.every(t => t.scriptFormOverride === null)
+  const noOverrides = layer5Tokens.every(t => t.scriptFormOverride === null) || phraseChanged;
+  const allScript = noOverrides
     ? wholeScriptTrace.script
     : layer5Tokens.map(t => t.script).join(' ') + punctuation;
-  const orthoWarnings = layer5Tokens.every(t => t.scriptFormOverride === null)
+  const orthoWarnings = noOverrides
     ? wholeScriptTrace.warnings
     : layer5Tokens.flatMap(t => t.warnings);
 
@@ -1235,9 +1784,13 @@ export function translateSentence(
     grammar,
     surface,
     phonemic: joinedPhonemic,
+    ipa: grammar.phonology.inventory.length > 0 ? toIpa(phrase.output, grammar.phonology) : null,
     script: allScript,
     interlinearGloss,
     orthoWarnings,
+    ruleErrors: [...new Set(ruleErrors)],
+    unmarkedFeatures: [...unmarked],
+    phraseSteps: phrase.steps,
     metrics,
     layer1: {
       tokens: layer1Tokens,
@@ -1247,7 +1800,7 @@ export function translateSentence(
     },
     layer2: {
       events,
-      tokens: layer2Tokens
+      tokens: layer2Tokens.filter(t => !t.copulaMarker)
     },
     layer3: {
       activeRules: [...activeRules],

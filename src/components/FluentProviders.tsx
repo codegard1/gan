@@ -11,6 +11,7 @@ import {
   webLightTheme
 } from '@fluentui/react-components';
 import { useServerInsertedHTML } from 'next/navigation';
+import { customIdentityUrl, pickIdentityWidget, type IdentityWidget } from '../auth/identity-widget';
 
 type ThemeMode = 'light' | 'dark';
 
@@ -19,7 +20,8 @@ type AppContextValue = {
   toggleTheme: () => void;
   netlifyUser: { email: string; token: string; roles: string[] } | null;
   netlifyReady: boolean;
-  openNetlifyLogin: () => void;
+  /** Resolves false when the sign-in window could not be opened. */
+  openNetlifyLogin: () => Promise<boolean>;
   logoutNetlify: () => void;
   getNetlifyJwt: () => Promise<string | null>;
 };
@@ -29,7 +31,7 @@ const AppContext = createContext<AppContextValue>({
   toggleTheme: () => {},
   netlifyUser: null,
   netlifyReady: false,
-  openNetlifyLogin: () => {},
+  openNetlifyLogin: async () => false,
   logoutNetlify: () => {},
   getNetlifyJwt: async () => null
 });
@@ -40,10 +42,17 @@ export function useAppContext() {
 
 const JWT_STORAGE_KEY = 'conlang_netlify_jwt';
 
+async function loadIdentityWidget(): Promise<IdentityWidget> {
+  const mod = await import('netlify-identity-widget');
+  const widget = pickIdentityWidget(mod, (window as unknown as { netlifyIdentity?: unknown }).netlifyIdentity);
+  if (!widget) throw new Error('The Netlify Identity widget loaded but exposed no API');
+  return widget;
+}
+
 export function FluentProviders({ children }: { children: React.ReactNode }) {
   const [renderer] = useState(() => createDOMRenderer());
   const didRenderRef = useRef(false);
-  const widgetRef = useRef<any>(null);
+  const widgetRef = useRef<IdentityWidget | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>('light');
   const [netlifyUser, setNetlifyUser] = useState<AppContextValue['netlifyUser']>(null);
   const [netlifyReady, setNetlifyReady] = useState(false);
@@ -63,54 +72,60 @@ export function FluentProviders({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    import('netlify-identity-widget')
-      .then(mod => {
+    let detach: (() => void) | null = null;
+
+    const syncUser = (u: any) => {
+      if (!u) {
+        setNetlifyUser(null);
+        window.localStorage.removeItem(JWT_STORAGE_KEY);
+        return;
+      }
+      const jwt = u?.token?.access_token ?? '';
+      if (jwt) window.localStorage.setItem(JWT_STORAGE_KEY, jwt);
+      setNetlifyUser({
+        email: u.email ?? 'user',
+        token: jwt,
+        roles: Array.isArray(u?.app_metadata?.roles) ? u.app_metadata.roles : []
+      });
+    };
+
+    loadIdentityWidget()
+      .then(widget => {
         if (!active) return;
-        const widget = (mod.default ?? mod) as {
-          init: (opts?: Record<string, unknown>) => void;
-          on: (event: string, cb: (user?: any) => void) => void;
-          currentUser: () => any;
-          open: (tab?: string) => void;
-          close: () => void;
-          logout: () => void;
-        };
         widgetRef.current = widget;
 
-        const syncUser = (u: any) => {
-          if (!u) {
-            setNetlifyUser(null);
-            window.localStorage.removeItem(JWT_STORAGE_KEY);
-            return;
-          }
-          const jwt = u?.token?.access_token ?? '';
-          if (jwt) window.localStorage.setItem(JWT_STORAGE_KEY, jwt);
-          setNetlifyUser({
-            email: u.email ?? 'user',
-            token: jwt,
-            roles: Array.isArray(u?.app_metadata?.roles) ? u.app_metadata.roles : []
-          });
-        };
-
-        try {
-          const siteUrl = (process.env.NEXT_PUBLIC_NETLIFY_SITE_URL ?? '').trim().replace(/\/+$/, '');
-          if (siteUrl) {
-            widget.init({ APIUrl: `${siteUrl}/.netlify/identity` });
-          } else {
-            widget.init();
-          }
-          syncUser(widget.currentUser());
-          widget.on('login', (u: any) => {
-            syncUser(u);
-            try { widget.close(); } catch { /* ignore */ }
-          });
-          widget.on('logout', () => syncUser(null));
-          setNetlifyReady(true);
-        } catch {
-          setNetlifyReady(false);
+        // The widget initialises itself against this site as soon as it loads, and ignores
+        // later init calls. To point it at another site, its frame has to be rebuilt.
+        const apiUrl = customIdentityUrl(process.env.NEXT_PUBLIC_NETLIFY_SITE_URL, window.location.origin);
+        if (apiUrl) {
+          document.getElementById('netlify-identity-widget')?.remove();
+          widget.init({ APIUrl: apiUrl });
+        } else {
+          widget.init();
         }
+
+        const onLogin = (u: unknown) => {
+          syncUser(u);
+          try { widget.close(); } catch { /* ignore */ }
+        };
+        const onLogout = () => syncUser(null);
+        widget.on('login', onLogin);
+        widget.on('logout', onLogout);
+        detach = () => {
+          widget.off?.('login', onLogin);
+          widget.off?.('logout', onLogout);
+        };
+        syncUser(widget.currentUser());
+        setNetlifyReady(true);
       })
-      .catch(() => setNetlifyReady(false));
-    return () => { active = false; };
+      .catch(error => {
+        console.error('Netlify Identity could not be started', error);
+        setNetlifyReady(false);
+      });
+    return () => {
+      active = false;
+      detach?.();
+    };
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -121,23 +136,26 @@ export function FluentProviders({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const openNetlifyLogin = useCallback(() => {
-    import('netlify-identity-widget').then(mod => {
-      const widget = (mod.default ?? mod) as { open: (tab?: string) => void };
+  const openNetlifyLogin = useCallback(async (): Promise<boolean> => {
+    try {
+      const widget = widgetRef.current ?? await loadIdentityWidget();
       widget.open('login');
-    }).catch(() => {});
+      return true;
+    } catch (error) {
+      console.error('Netlify Identity sign-in could not be opened', error);
+      return false;
+    }
   }, []);
 
   const logoutNetlify = useCallback(() => {
-    import('netlify-identity-widget').then(mod => {
-      const widget = (mod.default ?? mod) as { logout: () => void };
-      widget.logout();
-    }).catch(() => {});
+    loadIdentityWidget()
+      .then(widget => widget.logout())
+      .catch(error => console.error('Netlify Identity sign-out failed', error));
   }, []);
 
   const getNetlifyJwt = useCallback(async (): Promise<string | null> => {
     const widget = widgetRef.current;
-    const current = widget?.currentUser?.();
+    const current = widget?.currentUser?.() as { jwt?: () => Promise<string>; token?: { access_token?: string } } | null | undefined;
     if (current) {
       if (typeof current.jwt === 'function') {
         try {

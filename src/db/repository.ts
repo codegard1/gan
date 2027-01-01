@@ -86,7 +86,8 @@ export function hydrateStoreFromMongo(snapshot: MongoSnapshot): ConlangStore {
       interlinearGloss: row.interlinearGloss ?? null,
       needsReview: Boolean(row.needsReview),
       reviewReason: row.reviewReason ?? null,
-      createdAt: row.createdAt
+      createdAt: row.createdAt,
+      ...(row.updatedAt ? { updatedAt: row.updatedAt } : {})
     }))
   });
 }
@@ -448,7 +449,8 @@ export class MongoRepository implements Repository {
       interlinearGloss: evaluated.interlinearGloss,
       needsReview: evaluated.needsReview,
       reviewReason: evaluated.reviewReason,
-      createdAt: existing.createdAt
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString()
     };
     const updated = await this.cache.driver.updateDoc('corpus', id, doc);
     if (!updated) return false;
@@ -458,6 +460,7 @@ export class MongoRepository implements Repository {
     existing.interlinearGloss = doc.interlinearGloss;
     existing.needsReview = doc.needsReview;
     existing.reviewReason = doc.reviewReason;
+    existing.updatedAt = doc.updatedAt;
     await this.touch(store);
     return true;
   }

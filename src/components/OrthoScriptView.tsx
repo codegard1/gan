@@ -96,7 +96,7 @@ export function OrthoScriptView({
       })}
       {showLiteralHint && hasGlyph && (
         <span className="cw-mono cw-literal-hint" style={{ fontSize: '0.72rem', opacity: 0.65, marginLeft: 6 }}>
-          ({text})
+          ({segments.map(seg => (seg.glyphUrl && /^[\uE000-\uF8FF]+$/.test(seg.text) ? `[${seg.phonemicSeq ?? '?'}]` : seg.text)).join('')})
         </span>
       )}
     </span>
