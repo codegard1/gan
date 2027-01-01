@@ -656,7 +656,16 @@ export function WorkbenchApp() {
             </Button>
           ) : (
             (meta?.netlifyIdentityEnabled || netlifyReady) && (
-              <Button size="small" appearance="primary" icon={<PersonRegular />} onClick={openNetlifyLogin}>
+              <Button
+                size="small"
+                appearance="primary"
+                icon={<PersonRegular />}
+                onClick={async () => {
+                  if (!(await openNetlifyLogin())) {
+                    notify('The sign-in window could not be opened. Reload the page and try again.', 'error');
+                  }
+                }}
+              >
                 Sign in
               </Button>
             )
